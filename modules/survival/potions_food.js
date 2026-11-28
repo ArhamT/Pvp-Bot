@@ -383,11 +383,13 @@ const potionsFoodMethods = {
   _usesZeroBasedEffectIds() {
     if (!this.bot) return true;
     if (typeof this.bot.version === 'string') {
-      const m = this.bot.version.match(/^1\.(\d+)(?:\.(\d+))?/);
+      const m = this.bot.version.match(/^(\d+)\.(\d+)(?:\.(\d+))?/);
       if (m) {
-        const minor = parseInt(m[1], 10);
-        const patch = m[2] ? parseInt(m[2], 10) : 0;
-        if (minor > 20 || (minor === 20 && patch >= 5)) return true;
+        const major = parseInt(m[1], 10);
+        const minor = parseInt(m[2], 10);
+        const patch = m[3] ? parseInt(m[3], 10) : 0;
+        // MC 26.x+ (major > 1) and MC 1.20.5+ all use 0-based effect IDs!
+        if (major > 1 || minor > 20 || (minor === 20 && patch >= 5)) return true;
         return false;
       }
     }
@@ -395,7 +397,7 @@ const potionsFoodMethods = {
     if (this.bot.registry && this.bot.registry.effects && this.bot.registry.effects[0]) {
       return true;
     }
-    return false;
+    return true;
   },
 
   /**
@@ -603,7 +605,9 @@ const potionsFoodMethods = {
     this.pendingSplashKind = kind || null;
     this.pendingSplashCreatedAt = Date.now();
     this.pendingSplashSettleTicks = 0;
+    this.pendingSplashAimTicks = 0;
     this.pendingSplashEquipStarted = false;
+    this.pendingWeaponRestore = false;
   },
 
   /**
@@ -643,16 +647,26 @@ const potionsFoodMethods = {
       ? this.bot.entity.position.distanceTo(target.position)
       : Infinity;
 
-    // 0. If currently drinking a drinkable potion, walk safely without sprinting (abort only if rushed at low HP)
-    if (this.isConsuming && this.isDrinkingPotion) {
-      if ((now - this.consumeStartTime) > (this.survCfg.eatTimeoutMs || 3500) || (dist < 2.8 && this.bot.health < 9)) {
+    // 0a. Deferred weapon restore on the tick AFTER a splash potion throw (NEVER same-tick as activateItem!)
+    if (this.pendingWeaponRestore && !this.pendingSplashPotion && !this.isConsuming) {
+      this.pendingWeaponRestore = false;
+      this._restoreHotbarWeapon();
+    }
+
+    // 0b. If currently consuming (drinking potion OR eating pre-gap/food), walk safely without sprinting!
+    //     Abort immediately if rushed at low HP so we can snap-pot instead of taking free crits.
+    if (this.isConsuming) {
+      const criticalAbort = dist < 3.2 && this.bot.health <= (this.survCfg.nethpotDoublePotThreshold || 8) && Boolean(this.findHealingPotion());
+      const drinkRushAbort = this.isDrinkingPotion && dist < 2.8 && this.bot.health < 9;
+      if ((now - this.consumeStartTime) > (this.survCfg.eatTimeoutMs || 3500) || criticalAbort || drinkRushAbort) {
         try { this.bot.deactivateItem(); } catch (_) {}
         this.isConsuming = false;
         this.isDrinkingPotion = false;
-        return false;
+        if (!criticalAbort) return false;
+      } else {
+        this._moveAwayWalk(target);
+        return true;
       }
-      this._moveAwayWalk(target);
-      return true;
     }
 
     // Continue active quick-splash throw
@@ -736,13 +750,13 @@ const potionsFoodMethods = {
       }
     }
 
-    // 4. HT1 NethPot Strategic Pre-Gap (1 Golden Apple for 4 Absorption hearts ONLY at safe distance >= 6.5b,
+    // 4. HT1 NethPot Strategic Pre-Gap (1 Golden Apple for 4 Absorption hearts ONLY at genuinely safe distance >= 8.5b,
     //    when no Absorption/Regen is active and >= 15s since last gapple — NEVER spammed!)
     if (
       !isGlidingAirborne &&
       !this.isConsuming &&
       !this.equipBusy &&
-      dist >= 6.5 &&
+      dist >= 8.5 &&
       this.canEatGoldenApple({ preGap: true })
     ) {
       const gapple = this.findGoldenApple();
@@ -989,21 +1003,30 @@ const potionsFoodMethods = {
 
     this.pendingSplashSettleTicks++;
 
-    // Step 2: Fire immediately once pitched down, turned away from close enemy (0% enemy heal!), AND >= 1 settle tick
-    const yawSafe = !turnAway || this.bot.health <= 6 || aimStatus.yawErrorDeg <= 50;
-    if (holdingPotion && this.pendingSplashSettleTicks >= 1 && aimStatus.pitchErrorDeg <= 18 && yawSafe) {
+    // Step 2: Require 1 full physics tick of downward pitch alignment (`pendingSplashAimTicks >= 1`)
+    //         so the server is 100% guaranteed to have received pitch=-85° before activateItem(false) fires!
+    //         (Prevents throwing splash potions horizontally into the enemy's face on Paper 26.x / 1.21.11!)
+    const yawSafe = !turnAway || this.bot.health <= 6 || aimStatus.yawErrorDeg <= 45;
+    if (aimStatus.pitchErrorDeg <= 18 && yawSafe) {
+      this.pendingSplashAimTicks = (this.pendingSplashAimTicks || 0) + 1;
+    } else {
+      this.pendingSplashAimTicks = 0;
+    }
+
+    if (holdingPotion && this.pendingSplashSettleTicks >= 1 && this.pendingSplashAimTicks >= 2) {
       const buffKind = this.pendingSplashIsBuff ? this.pendingSplashKind : null;
       const wasBuff = this.pendingSplashIsBuff;
       this.pendingSplashPotion = null;
       this.pendingSplashIsBuff = false;
       this.pendingSplashKind = null;
       this.pendingSplashEquipStarted = false;
+      this.pendingSplashAimTicks = 0;
       this._throwSplashPotion(potion, buffKind);
 
-      // Swap straight back to weapon if buff or if this pot brings us into safe range
+      // Defer weapon swap to the NEXT tick (NEVER swap quickBarSlot on the exact same tick as activateItem!)
       const safeHp = this.survCfg.safeHealthThreshold || 16;
       if (wasBuff || (this.bot.health + 7) >= safeHp) {
-        this._restoreHotbarWeapon();
+        this.pendingWeaponRestore = true;
       }
     }
 

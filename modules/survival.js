@@ -59,7 +59,9 @@ class SurvivalModule {
     this.pendingSplashKind = null;
     this.pendingSplashCreatedAt = 0;
     this.pendingSplashSettleTicks = 0;
+    this.pendingSplashAimTicks = 0;
     this.pendingSplashEquipStarted = false;
+    this.pendingWeaponRestore = false;
     this.pendingPotRefillTime = 0;
     this.activePotChainUntil = 0;
     this.justAteGappleAt = 0;
@@ -356,7 +358,9 @@ class SurvivalModule {
     this.pendingSplashKind = null;
     this.pendingSplashCreatedAt = 0;
     this.pendingSplashSettleTicks = 0;
+    this.pendingSplashAimTicks = 0;
     this.pendingSplashEquipStarted = false;
+    this.pendingWeaponRestore = false;
     this.activePotChainUntil = 0;
     this.retreatGapTicks = 0;
     this.pendingLosBlock = null;
