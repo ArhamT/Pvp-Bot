@@ -6,7 +6,8 @@ const { findFeetBlastShieldSpot } = require('./cpvp_footwork');
 const {
   ANCHOR_POWER,
   posKey,
-  isAirLike
+  isAirLike,
+  sendInstantBlockPlace
 } = require('./shared');
 
 /**
@@ -170,9 +171,13 @@ const anchorSkillMethods = {
           if (targetDmg < 4.0) continue;
 
           const rawSelfDmg = this.estimateBlastDamage(blastPos, botPos, this.bot.entity, ANCHOR_POWER);
-          const feetShield = findFeetBlastShieldSpot(this, blastPos, anchorPos);
+          // Only spend Obsidian on a Feet Blast-Shield when rawSelfDmg is genuinely dangerous (>= 6.5 HP or lethal)!
+          const needsCoverBlock = rawSelfDmg >= 6.5 || (this.bot.health - rawSelfDmg) <= minSafeHp;
+          const feetShield = needsCoverBlock
+            ? findFeetBlastShieldSpot(this, blastPos, anchorPos)
+            : { needed: false, spot: null };
           const coverSpot = feetShield.spot;
-          if (feetShield.needed && !coverSpot && rawSelfDmg > 6.5 && (this.bot.health - rawSelfDmg) <= minSafeHp) continue;
+          if (needsCoverBlock && feetShield.needed && !coverSpot && (this.bot.health - rawSelfDmg) <= minSafeHp) continue;
 
           const effectiveSelfDmg = coverSpot
             ? this.estimateBlastDamage(blastPos, botPos, this.bot.entity, ANCHOR_POWER, coverSpot.placePos)
@@ -286,9 +291,7 @@ const anchorSkillMethods = {
         canSeeBlockFace(this.bot, refBlock.position, cover.face, { aimer: this.aimer })
       ) {
         this._markOwnPlacement(cover.placePos);
-        if (typeof this.bot.placeBlock === 'function') {
-          Promise.resolve(this.bot.placeBlock(refBlock, cover.face)).catch(() => {});
-        }
+        sendInstantBlockPlace(this.bot, refBlock, cover.face, cover.aimPos);
       }
       plan.coverPlaced = true;
       this.stepDelayTicks = 0;
@@ -332,9 +335,7 @@ const anchorSkillMethods = {
       }
 
       this._markOwnPlacement(plan.anchorPos);
-      if (typeof this.bot.placeBlock === 'function') {
-        Promise.resolve(this.bot.placeBlock(refBlock, plan.anchorRef.face)).catch(() => {});
-      }
+      sendInstantBlockPlace(this.bot, refBlock, plan.anchorRef.face, plan.anchorRef.aimPos);
 
       this.stepDelayTicks = 0;
       this._enterState('ANCHOR_CHARGE');
@@ -393,9 +394,7 @@ const anchorSkillMethods = {
       }
 
       plan.chargeAttempted = true;
-      if (typeof this.bot.activateBlock === 'function') {
-        Promise.resolve(this.bot.activateBlock(anchorBlock, face)).catch(() => {});
-      }
+      sendInstantBlockPlace(this.bot, anchorBlock, face, faceAim, { preferActivate: true });
 
       // HT1 zero-stall pipeline: immediately advance to ANCHOR_SWITCH_SLOT on next tick!
       // While our non-glowstone slot settles for 1 tick, the server processes the glowstone charge.
@@ -505,19 +504,10 @@ const anchorSkillMethods = {
         return true;
       }
 
-      plan.detonateInFlight = true;
+      plan.detonateInFlight = false;
+      plan.detonateAttempted = true;
       plan.detonateWaitTicks = 0;
-      if (typeof this.bot.activateBlock === 'function') {
-        Promise.resolve(this.bot.activateBlock(anchorBlock, face))
-          .catch(() => {})
-          .finally(() => {
-            plan.detonateInFlight = false;
-            plan.detonateAttempted = true;
-          });
-      } else {
-        plan.detonateInFlight = false;
-        plan.detonateAttempted = true;
-      }
+      sendInstantBlockPlace(this.bot, anchorBlock, face, faceAim, { preferActivate: true });
 
       const afterBlock = this.bot.blockAt(plan.anchorPos);
       if (!afterBlock || afterBlock.name !== 'respawn_anchor') {

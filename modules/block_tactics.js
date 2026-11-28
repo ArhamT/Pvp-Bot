@@ -43,10 +43,15 @@ class BlockTacticsModule {
   }
 
   _findBlockItem() {
+    // Always prioritize cobblestone first for non-crystal combat tactics;
+    // NEVER waste Obsidian / Crying Obsidian / Glowstone / Respawn Anchors!
+    const forbidden = new Set(['obsidian', 'crying_obsidian', 'glowstone', 'respawn_anchor']);
     const custom = (this.config && this.config.escape && Array.isArray(this.config.escape.buildableBlocks))
       ? this.config.escape.buildableBlocks
       : [];
-    const pool = custom.length > 0 ? [...custom, ...COVER_BLOCK_PRIORITY] : COVER_BLOCK_PRIORITY;
+    const pool = ['cobblestone', ...custom, ...COVER_BLOCK_PRIORITY]
+      .filter((name, idx, arr) => !forbidden.has(name) && arr.indexOf(name) === idx);
+    if (pool.length === 0) return null;
     // Prefer hotbar blocks for zero-click combat tactics
     return findInventoryItem(this.bot, pool, { hotbarOnly: true });
   }

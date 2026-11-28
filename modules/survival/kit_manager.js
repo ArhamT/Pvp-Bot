@@ -30,12 +30,20 @@ const kitManagerMethods = {
   findLosBuildingBlock() {
     if (!this.bot.inventory) return null;
     const items = this.bot.inventory.items();
-    const obsHotbar = items.find((i) => i.name === 'obsidian' && this._isHotbarSlot(i.slot));
-    if (obsHotbar) return obsHotbar;
-    const obsAny = items.find((i) => i.name === 'obsidian');
-    if (obsAny) return obsAny;
-    const glow = items.find((i) => i.name === 'glowstone');
-    if (glow) return glow;
+    const isCpvp = items.some((i) => i && (i.name === 'end_crystal' || i.name === 'respawn_anchor'));
+    if (isCpvp) {
+      const obsHotbar = items.find((i) => i.name === 'obsidian' && this._isHotbarSlot(i.slot));
+      if (obsHotbar) return obsHotbar;
+      const obsAny = items.find((i) => i.name === 'obsidian');
+      if (obsAny) return obsAny;
+      const glow = items.find((i) => i.name === 'glowstone');
+      if (glow) return glow;
+    } else {
+      const cobbleHotbar = items.find((i) => i.name === 'cobblestone' && this._isHotbarSlot(i.slot));
+      if (cobbleHotbar) return cobbleHotbar;
+      const cobbleAny = items.find((i) => i.name === 'cobblestone');
+      if (cobbleAny) return cobbleAny;
+    }
     return items.find((i) => LOS_BLOCK_NAMES.has(i.name)) || null;
   },
 

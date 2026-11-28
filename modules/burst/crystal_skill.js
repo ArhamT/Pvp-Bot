@@ -7,7 +7,8 @@ const { collectCrystalPositions, hasExistingCrystalAt } = require('./surround_ci
 const {
   CRYSTAL_POWER,
   isAirLike,
-  isCrystalEntity
+  isCrystalEntity,
+  sendInstantBlockPlace
 } = require('./shared');
 
 const crystalSkillMethods = {
@@ -137,9 +138,14 @@ const crystalSkillMethods = {
             CRYSTAL_POWER,
             needsObsidian ? basePos : null
           );
-          const feetShield = findFeetBlastShieldSpot(this, blastPos, basePos);
+          // Only spend Obsidian on a Feet Blast-Shield when rawSelfDmg is genuinely dangerous (>= 6.5 HP or lethal)!
+          // Prevents wasting Obsidian before every safe crystal!
+          const needsCoverBlock = rawSelfDmg >= 6.5 || (this.bot.health - rawSelfDmg) <= minSafeHp;
+          const feetShield = needsCoverBlock
+            ? findFeetBlastShieldSpot(this, blastPos, basePos)
+            : { needed: false, spot: null };
           const coverSpot = feetShield.spot;
-          if (feetShield.needed && !coverSpot && rawSelfDmg > 6.5 && (this.bot.health - rawSelfDmg) <= minSafeHp) continue;
+          if (needsCoverBlock && feetShield.needed && !coverSpot && (this.bot.health - rawSelfDmg) <= minSafeHp) continue;
 
           const effectiveSelfDmg = coverSpot
             ? this.estimateBlastDamage(
@@ -292,9 +298,7 @@ const crystalSkillMethods = {
         canSeeBlockFace(this.bot, refBlock.position, cover.face, { aimer: this.aimer })
       ) {
         this._markOwnPlacement(cover.placePos);
-        if (typeof this.bot.placeBlock === 'function') {
-          Promise.resolve(this.bot.placeBlock(refBlock, cover.face)).catch(() => {});
-        }
+        sendInstantBlockPlace(this.bot, refBlock, cover.face, cover.aimPos);
       }
       this.stepDelayTicks = 0;
       this._enterState(nextState);
@@ -337,9 +341,7 @@ const crystalSkillMethods = {
       }
 
       this._markOwnPlacement(plan.basePos);
-      if (typeof this.bot.placeBlock === 'function') {
-        Promise.resolve(this.bot.placeBlock(refBlock, plan.obsidianRef.face)).catch(() => {});
-      }
+      sendInstantBlockPlace(this.bot, refBlock, plan.obsidianRef.face, plan.obsidianRef.aimPos);
 
       this.stepDelayTicks = 0;
       this._enterState('CRYSTAL_PLACE_CRYSTAL');
@@ -394,13 +396,7 @@ const crystalSkillMethods = {
       this._markOwnPlacement(plan.basePos);
       this._markOwnPlacement(plan.basePos.offset(0, 1, 0));
 
-      if (typeof this.bot.activateBlock === 'function') {
-        Promise.resolve(this.bot.activateBlock(baseBlock, new Vec3(0, 1, 0))).catch(() => {});
-      } else if (typeof this.bot.placeBlock === 'function') {
-        Promise.resolve(this.bot.placeBlock(baseBlock, new Vec3(0, 1, 0))).catch(() => {});
-      } else if (typeof this.bot.placeEntity === 'function') {
-        Promise.resolve(this.bot.placeEntity(baseBlock, new Vec3(0, 1, 0))).catch(() => {});
-      }
+      sendInstantBlockPlace(this.bot, baseBlock, new Vec3(0, 1, 0), topFaceAim, { preferActivate: true });
 
       this.stepDelayTicks = 0;
       this._enterState('CRYSTAL_DETONATE');

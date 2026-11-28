@@ -168,30 +168,13 @@ const defenseClutchMethods = {
     return true;
   },
 
-  _tickSlowFallEvade(target) {
-    const { onGround, inWater } = this._getEnvironmentFlags();
-    if (onGround || inWater) {
-      this._resetState();
-      return false;
+  _tickSlowFallEvade() {
+    // Slow Falling negates Mace fall-damage bonus, so cancel aerial Mace/Elytra dives and
+    // return false to let normal PvP (combat/ranged/burst) aim & fight smoothly while drifting down!
+    if (this.mode !== AERIAL_MODES.IDLE) {
+      this._resetState(false);
     }
-
-    this.mode = AERIAL_MODES.SLOW_FALL_EVADE;
-    this.stage = 'EVADE_AIR';
-    this.stageTicks++;
-
-    const awayYaw = (target && target.position)
-      ? Math.atan2(-(this.bot.entity.position.x - target.position.x), -(this.bot.entity.position.z - target.position.z))
-      : this.bot.entity.yaw;
-    const weaveYaw = awayYaw + ((this.stageTicks % 12 < 6) ? 0.55 : -0.55);
-    this.aimer.stepTowardsAngles(weaveYaw, 10 * DEG_TO_RAD, { speedMultiplier: 1.7 });
-
-    if (typeof this.bot.setControlState === 'function') {
-      this.bot.setControlState('forward', true);
-      this.bot.setControlState('sprint', true);
-      this.bot.setControlState('left', this.stageTicks % 10 < 5);
-      this.bot.setControlState('right', this.stageTicks % 10 >= 5);
-    }
-    return true;
+    return false;
   },
 
   /**
