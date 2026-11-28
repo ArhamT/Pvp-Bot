@@ -739,7 +739,7 @@ class AerialModule {
       this._resetState(true);
     }
 
-    // 1c. Incoming Enemy Dive Bomb Dodge
+    // 1c. Incoming Enemy Dive Bomb Anti-Air Counter (shoot Wind Charge AT diving enemy + sidestep drop zone!)
     if (
       this.aerialCfg.diveBombDodgeEnabled !== false &&
       this.mode !== AERIAL_MODES.CLUTCH &&
@@ -747,13 +747,12 @@ class AerialModule {
       this.targetState
     ) {
       const diveThreat = detectEnemyDiveBomb(this.bot, this.targetState);
-      if (diveThreat.threat && (Date.now() - this.lastDiveDodgeTime) >= 1200) {
-        if (this._findItemByName('ender_pearl') || this._findItemByName('wind_charge')) {
-          this.mode = AERIAL_MODES.DIVE_DODGE;
-          this.stage = 'DODGE_EXEC';
-          this.stageTicks = 0;
-          return this._tickDiveDodge(target);
-        }
+      const dodgeCd = this._findItemByName('wind_charge') ? 700 : 1200;
+      if (diveThreat.threat && (Date.now() - this.lastDiveDodgeTime) >= dodgeCd) {
+        this.mode = AERIAL_MODES.DIVE_DODGE;
+        this.stage = 'DODGE_EXEC';
+        this.stageTicks = 0;
+        return this._tickDiveDodge(target);
       }
     }
 

@@ -12,7 +12,7 @@ const {
   findOverlappingBlock,
   inspectColumnStep
 } = require('./constants');
-const { executeAttributeSwapAttack } = require('./mace_elytra');
+const { executeAttributeSwapAttack, isMaceDuelContext } = require('./mace_elytra');
 const { hasClearRaySegment } = require('./placement_los');
 
 const ATTACK_SPEED_OVERRIDES = {
@@ -1153,7 +1153,7 @@ class CombatModule {
       this.bot.setControlState('back', this.sprintResetMode === 's-tap' && this._isBackpedalSafe());
       this._updateCircleStrafe(spacingDist);
     } else {
-      this._updateDynamicSpacingAndStrafe(spacingDist, aimStatus);
+      this._updateDynamicSpacingAndStrafe(spacingDist, aimStatus, target);
       // Immediately re-engage sprint after W-Tap / S-Tap completes to maximize knockback
       if (this.reengageSprintNextTick) {
         this.reengageSprintNextTick = false;
@@ -1342,7 +1342,30 @@ class CombatModule {
     return { needLedgeJump, centerBlocked2High, leftBlocked2High, rightBlocked2High, sideLeftWall, sideRightWall, overheadCobweb };
   }
 
-  _updateDynamicSpacingAndStrafe(reachDist, aimStatus) {
+  _updateDynamicSpacingAndStrafe(reachDist, aimStatus, target = null) {
+    // HT1 Mace Anti-Underneath Spacing: NEVER walk/sprint forward underneath an airborne Mace/Elytra opponent!
+    // Back out of their 4.8b drop zone and strafe hard laterally so their Mace Smash whiffs, then punish!
+    if (target && target.position && this.bot && this.bot.entity && this.bot.entity.position) {
+      const dyAbove = target.position.y - this.bot.entity.position.y;
+      const horizDist = Math.hypot(
+        target.position.x - this.bot.entity.position.x,
+        target.position.z - this.bot.entity.position.z
+      );
+      if (dyAbove >= 1.8 && horizDist <= 7.5 && isMaceDuelContext(this.bot, target)) {
+        const safeBack = this._isBackpedalSafe();
+        const dir = this._isStrafeDirectionSafe(this.strafeDirection)
+          ? this.strafeDirection
+          : (this._isStrafeDirectionSafe(-this.strafeDirection) ? -this.strafeDirection : this.strafeDirection);
+        this.strafeDirection = dir;
+        this.bot.setControlState('forward', false);
+        this.bot.setControlState('back', horizDist < 4.8 && safeBack);
+        this.bot.setControlState('left', dir < 0);
+        this.bot.setControlState('right', dir > 0);
+        this.bot.setControlState('sprint', false);
+        this.bot.setControlState('jump', false);
+        return;
+      }
+    }
     const chaseDist = this.combatCfg.chaseDistance || 3.2;
     const optimalMax = this.combatCfg.optimalReachMax || 2.95;
     const optimalMin = this.combatCfg.optimalReachMin || 2.7;
