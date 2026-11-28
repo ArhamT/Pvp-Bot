@@ -328,7 +328,11 @@ class PvPBotController {
       } else {
         this.duelsLoginJoinDone = true;
         this._clearDuelsLoginJoinTimer('server/world switch');
-        this.log(`Switched world/server — spawned at ${bot.entity.position.floored()}.`);
+        const nowSw = Date.now();
+        if ((nowSw - (this._lastWorldSwitchLogAt || 0)) >= 5000) {
+          this._lastWorldSwitchLogAt = nowSw;
+          this.log(`Switched world/server — spawned at ${bot.entity.position.floored()}.`);
+        }
         this._clearTargetState();
         this.inFfaArena = false;
         this.spawnAnchorPos = bot.entity.position.clone();
@@ -405,19 +409,27 @@ class PvPBotController {
       const text = stripColorCodes(message);
       if (!text) return;
 
-      // Deduplicate identical consecutive chat/system lines within 3 seconds
+      // Always run internal auth & duel state triggers silently
+      this._handleServerAuthPrompt(text);
+      this._handleDuelsRejoinTrigger(text);
+      this._handleDuelRequestTrigger(text);
+      this._handleDuelChatTriggers(text);
+
+      // Ignore noisy combat/replay/scoreboard/HUD messages in console [CHAT] output
+      const isCombatOrNoise =
+        /click here to replay|in combat|out of combat|combat\s*tag|no longer in combat|tagged for|combo|❤|♥|\bhp\b|\bhearts?\b/i.test(text) ||
+        /^[A-Za-z0-9_]{3,16}\s+\d+\s*[-|:]\s*[A-Za-z0-9_]{3,16}\s+\d+$/i.test(text);
+      if (isCombatOrNoise) return;
+
+      // Deduplicate identical consecutive chat/system lines within 5 seconds
       const now = Date.now();
-      if (text === this._lastChatLogText && (now - (this._lastChatLogAt || 0)) < 3000) {
+      if (text === this._lastChatLogText && (now - (this._lastChatLogAt || 0)) < 5000) {
         return;
       }
       this._lastChatLogText = text;
       this._lastChatLogAt = now;
 
       this.log(`[CHAT] ${text}`);
-      this._handleServerAuthPrompt(text);
-      this._handleDuelsRejoinTrigger(text);
-      this._handleDuelRequestTrigger(text);
-      this._handleDuelChatTriggers(text);
     });
 
     bot.on('chat', (username, message) => {
@@ -425,14 +437,17 @@ class PvPBotController {
     });
 
     bot.on('death', () => {
-      this.log('Bot died. Resetting state to IDLE.');
       this._clearTargetState(true);
       this.duelEndedAt = Date.now();
       this.transitionState(STATES.IDLE, 'death');
     });
 
     bot.on('respawn', () => {
-      this.log('Respawned. Ready in IDLE (use !kit, !sort, or !duel when in arena).');
+      const nowResp = Date.now();
+      if ((nowResp - (this._lastRespawnLogAt || 0)) >= 5000) {
+        this._lastRespawnLogAt = nowResp;
+        this.log('Respawned (IDLE).');
+      }
       this.inDuelArena = false;
       this.autoStartDuelUntil = 0;
       this.pendingDuelReady = false;
@@ -518,7 +533,17 @@ class PvPBotController {
     this._lastLootGoalKey = null;
     this._lootingSortPending = false;
     this.state = nextState;
-    this.log(`State transition: ${prevState} -> ${nextState}${reason ? ` (${reason})` : ''}`);
+
+    // Emit clean 1-time combat status only: "In combat" when entering fight, "Out of combat" when returning to IDLE
+    const enteringCombat = nextState === STATES.ENGAGING || nextState === STATES.RETREATING || nextState === STATES.HEALING;
+    if (enteringCombat && !this._loggedInCombat) {
+      this._loggedInCombat = true;
+      const targetLabel = this.activeTargetName ? ` (${this.activeTargetName})` : '';
+      this.log(`In combat${targetLabel}.`);
+    } else if (nextState === STATES.IDLE && this._loggedInCombat) {
+      this._loggedInCombat = false;
+      this.log('Out of combat.');
+    }
 
     const inCombatOrLoot = nextState !== STATES.IDLE;
     if (this.survival) {
