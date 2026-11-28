@@ -520,15 +520,17 @@ const potionsFoodMethods = {
   },
 
   /**
-   * Keeps at least 2 splash healing potions buffered on hotbar slots 4–8 (refilling from main inventory
-   * every 250ms) so HT1 double-potting has zero window_click latency in combat.
+   * HT1 NethPot Hotbar Refill:
+   * Keeps up to 3 Splash Instant Health II potions buffered on hotbar slots 4–8 (refilling from
+   * main inventory every 180ms), automatically replacing useless empty `glass_bottle` slots left
+   * behind after drinking Strength/Speed/FireRes so hotbar potting NEVER runs dry!
    */
   _tryRefillHotbarPot() {
     if (!this.bot.inventory || this.sortingInProgress || this.totemEquipInFlight || this.totemSwapPending || this.totemDelayTimer || this.equipBusy) return;
     if (typeof this.bot.moveSlotItem !== 'function') return;
 
     const now = Date.now();
-    if ((now - this.pendingPotRefillTime) < 250) return;
+    if ((now - this.pendingPotRefillTime) < 180) return;
 
     const hotbarStart = this.bot.inventory.hotbarStart || HOTBAR_START;
     const items = this.bot.inventory.items();
@@ -540,7 +542,7 @@ const potionsFoodMethods = {
         hotbarHealCount++;
       }
     }
-    if (hotbarHealCount >= 2) return;
+    if (hotbarHealCount >= 3) return;
 
     const invPot = items.find((i) => {
       if (!i || i.slot >= hotbarStart) return false;
@@ -549,11 +551,12 @@ const potionsFoodMethods = {
     });
     if (!invPot) return;
 
-    // Prefer an empty hotbar slot among 4–8 (or overwrite slot 8 only when 0 pots are on hotbar)
+    // Prefer an empty hotbar slot or empty `glass_bottle` among slots 4–8 (or overwrite slot 8 if 0 pots on hotbar)
     let destSlot = -1;
     for (const idx of [8, 7, 6, 5, 4]) {
       const s = hotbarStart + idx;
-      if (!this.bot.inventory.slots || !this.bot.inventory.slots[s]) {
+      const existing = this.bot.inventory.slots ? this.bot.inventory.slots[s] : null;
+      if (!existing || existing.name === 'glass_bottle') {
         destSlot = s;
         break;
       }
@@ -657,23 +660,28 @@ const potionsFoodMethods = {
       return this._tickSplashPotionDownward(target, true);
     }
 
-    const potionCooldown = this.survCfg.potionCooldownMs || 450;
-    const rapidPotCooldown = this.survCfg.rapidPotCooldownMs || 160;
-    const safeHp = this.survCfg.safeHealthThreshold || 15;
+    const potionCooldown = this.survCfg.potionCooldownMs || 320;
+    const rapidPotCooldown = this.survCfg.rapidPotCooldownMs || 150;
+    const safeHp = this.survCfg.safeHealthThreshold || 16;
     const isGlidingAirborne = Boolean(this.bot.entity.elytraFlying && !this.bot.entity.onGround);
 
-    // 1. HT1 Inline Instant Health II Snap-Pot & Rapid Double-Pot Chain:
-    //    - Triggers at HP <= inlinePotHealthThreshold (5 HP)
-    //    - Once triggered, chains a rapid 2nd splash pot (160ms cooldown) until HP >= safeHealthThreshold (15 HP)!
-    const inlineThreshold = this.survCfg.inlinePotHealthThreshold !== undefined ? this.survCfg.inlinePotHealthThreshold : 5;
+    // 1. HT1 NethPot Inline Instant Health II Snap-Pot & Rapid Double-Pot Chain:
+    //    - Triggers at HP <= inlinePotHealthThreshold (12 HP -> 1 Instant Health II = 20 HP full!)
+    //    - At HP <= nethpotDoublePotThreshold (8 HP) or mid-chain, fires rapid 2nd pot (150ms) until >= safeHp!
+    const inlineThreshold = this.survCfg.inlinePotHealthThreshold !== undefined ? this.survCfg.inlinePotHealthThreshold : 12;
+    const doublePotThreshold = this.survCfg.nethpotDoublePotThreshold !== undefined ? this.survCfg.nethpotDoublePotThreshold : 8;
     const inPotChain = now <= this.activePotChainUntil && this.bot.health < safeHp;
     const shouldInlineHeal = this.bot.health <= inlineThreshold || inPotChain;
-    const effectivePotCooldown = inPotChain ? rapidPotCooldown : Math.min(potionCooldown, 220);
+    const effectivePotCooldown = (inPotChain || this.bot.health <= doublePotThreshold)
+      ? rapidPotCooldown
+      : Math.min(potionCooldown, 200);
 
     if (shouldInlineHeal && (now - this.lastPotionTime) >= effectivePotCooldown) {
       const healPot = !isGlidingAirborne ? this.findHealingPotion() : null;
       if (healPot) {
-        this.activePotChainUntil = now + 1400;
+        if (this.bot.health <= doublePotThreshold) {
+          this.activePotChainUntil = now + 1200;
+        }
         this._queueSplashPotion(healPot, false, null);
         return this._tickSplashPotionDownward(target, true);
       }
@@ -684,7 +692,7 @@ const potionsFoodMethods = {
         !this.isConsuming &&
         !this.equipBusy &&
         (now - this.lastConsumeFailAt) >= 500 &&
-        (dist >= 3.0 || this.bot.health <= inlineThreshold)
+        (dist >= 3.0 || this.bot.health <= doublePotThreshold)
       ) {
         this.isXpMending = false;
         this._startDrinkingPotion(drinkHeal);
@@ -700,8 +708,9 @@ const potionsFoodMethods = {
       return true;
     }
 
-    // 3. Combat buff potions (Splash OR Drinkable Strength / Swiftness / FireRes / Regen / Turtle Master)
-    if ((now - this.lastPotionTime) >= potionCooldown && (now - this.lastBuffAttemptTime) >= 3500 && this.bot.health >= 12) {
+    // 3. HT1 NethPot Combat Buff Maintenance (Strength II / Swiftness II / FireRes / Regen / Turtle Master)
+    //    Splash buffs fire rapidly (1.5s retry), drinkable buffs drink cleanly when spaced (>= 3.8b or HP >= 14).
+    if ((now - this.lastPotionTime) >= potionCooldown && (now - this.lastBuffAttemptTime) >= 1500 && this.bot.health >= 11) {
       const buff = this.findNeededBuffPotion();
       if (buff) {
         if (buff.isSplash && !isGlidingAirborne) {
@@ -727,7 +736,24 @@ const potionsFoodMethods = {
       }
     }
 
-    // 4. Passively refill empty hotbar pot slots from main inventory only when no heal/buff action ran this tick
+    // 4. HT1 NethPot Strategic Pre-Gap (1 Golden Apple for 4 Absorption hearts ONLY at safe distance >= 6.5b,
+    //    when no Absorption/Regen is active and >= 15s since last gapple — NEVER spammed!)
+    if (
+      !isGlidingAirborne &&
+      !this.isConsuming &&
+      !this.equipBusy &&
+      dist >= 6.5 &&
+      this.canEatGoldenApple({ preGap: true })
+    ) {
+      const gapple = this.findGoldenApple();
+      if (gapple) {
+        this._startEatingFood(gapple);
+        this._moveAwayWalk(target);
+        return true;
+      }
+    }
+
+    // 5. Passively refill hotbar pot slots from main inventory (keeps 3 Instant Health II pots ready!)
     this._tryRefillHotbarPot();
 
     return false;
@@ -850,6 +876,22 @@ const potionsFoodMethods = {
   },
 
   /**
+   * Finds highest-saturation regular food (Steak, Golden Carrot, Porkchop, etc.) — excludes Golden Apples
+   * so hunger refills NEVER waste/spam Golden Apples when regular food is available!
+   */
+  findBestHungerFood() {
+    if (!this.bot.inventory) return null;
+    if (typeof this.bot.food === 'number' && this.bot.food >= 20) return null;
+    const items = this.bot.inventory.items();
+    for (const name of HEAL_FOOD_PRIORITY) {
+      if (GAPPLE_PRIORITY.includes(name)) continue;
+      const found = items.find((i) => i.name === name);
+      if (found) return found;
+    }
+    return null;
+  },
+
+  /**
    * Finds highest-priority edible healing food.
    * At full hunger (food >= 20), only returns always-edible foods (Enchanted/Golden Apples),
    * because vanilla Minecraft refuses regular food at 20 food and hangs until eat timeout.
@@ -947,8 +989,9 @@ const potionsFoodMethods = {
 
     this.pendingSplashSettleTicks++;
 
-    // Step 2: Fire immediately once pitched down AND at least 1 tick has elapsed since equip
-    if (holdingPotion && this.pendingSplashSettleTicks >= 1 && aimStatus.pitchErrorDeg <= 18) {
+    // Step 2: Fire immediately once pitched down, turned away from close enemy (0% enemy heal!), AND >= 1 settle tick
+    const yawSafe = !turnAway || this.bot.health <= 6 || aimStatus.yawErrorDeg <= 50;
+    if (holdingPotion && this.pendingSplashSettleTicks >= 1 && aimStatus.pitchErrorDeg <= 18 && yawSafe) {
       const buffKind = this.pendingSplashIsBuff ? this.pendingSplashKind : null;
       const wasBuff = this.pendingSplashIsBuff;
       this.pendingSplashPotion = null;
@@ -958,7 +1001,7 @@ const potionsFoodMethods = {
       this._throwSplashPotion(potion, buffKind);
 
       // Swap straight back to weapon if buff or if this pot brings us into safe range
-      const safeHp = this.survCfg.safeHealthThreshold || 15;
+      const safeHp = this.survCfg.safeHealthThreshold || 16;
       if (wasBuff || (this.bot.health + 7) >= safeHp) {
         this._restoreHotbarWeapon();
       }

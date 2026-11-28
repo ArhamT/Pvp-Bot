@@ -590,12 +590,27 @@ class PvPBotController {
   _tick() {
     if (!this.bot || !this.bot.entity) return;
 
+    const inLobbyMenu = this._hasLobbyMenuItems();
+    const shulkerLocked = Boolean(this.shulkerBuff && this.shulkerBuff.isContainerLocked());
+
+    // Automatically wear any armor / stronger armor upgrades sitting in inventory (never clicks in locked lobbies)
+    if (
+      !inLobbyMenu &&
+      !shulkerLocked &&
+      this.survival &&
+      typeof this.survival.tickAutoWearArmor === 'function'
+    ) {
+      this.survival.tickAutoWearArmor({
+        aerialBusy: Boolean(this.aerial && this.aerial.isBusy())
+      });
+    }
+
     if (this.state === STATES.IDLE) {
       this._tickIdle();
       return;
     }
 
-    if (!this.autoFight && this._hasLobbyMenuItems()) {
+    if (!this.autoFight && inLobbyMenu) {
       this._clearTargetState(true);
       this.inFfaArena = false;
       this.transitionState(STATES.IDLE, 'spawn/lobby menu items detected');
@@ -606,7 +621,6 @@ class PvPBotController {
 
     // Priority Lock Arbitration:
     // 1. Off-Hand Totem safety (suppressed ONLY when an open Shulker window is actively being looted)
-    const shulkerLocked = Boolean(this.shulkerBuff && this.shulkerBuff.isContainerLocked());
     const totemSwapActive = !shulkerLocked && this.survival.ensureOffhandSafety(target);
     if (totemSwapActive) {
       if (this.burst && this.burst.state !== 'IDLE') this.burst.cancel();

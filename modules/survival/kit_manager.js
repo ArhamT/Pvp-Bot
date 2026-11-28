@@ -272,11 +272,14 @@ const kitManagerMethods = {
 
     // 6. If no splash pots and no cover block, create a quick sprint-jump gap when opponent is in melee range (<4.5b)
     //    so we don't eat a slow 1.6s Golden Apple while taking 3-4 free hits!
-    const gapple = this.findGoldenApple() || this.findBestHealFood();
+    const allowGapple = this.canEatGoldenApple();
+    const gapple = allowGapple ? this.findGoldenApple() : null;
+    const hungerFood = this.bot.food <= 14 ? this.findBestHungerFood() : null;
+    const chosenFood = gapple || hungerFood;
     const drinkHeal = this.findDrinkableHealPotion();
     const hasCover = target && target.isValid && this._hasCoverBetween(target);
     if (
-      (gapple || drinkHeal) &&
+      (chosenFood || drinkHeal) &&
       !hasCover &&
       dist < 4.5 &&
       this.retreatGapTicks < 10 &&
@@ -294,7 +297,7 @@ const kitManagerMethods = {
       return;
     }
 
-    // 7. Consume Enchanted Golden Apple / Golden Apple / Drinkable Heal behind cover or after opening gap
+    // 7. Consume Golden Apple (ONLY when canEatGoldenApple() passes -> ZERO gapple spam!) or Drinkable Heal
     if (gapple && this.bot.health < safeHp) {
       this.retreatGapTicks = 0;
       this._startEatingFood(gapple);
@@ -304,6 +307,12 @@ const kitManagerMethods = {
     if (drinkHeal && this.bot.health < safeHp) {
       this.retreatGapTicks = 0;
       this._startDrinkingPotion(drinkHeal);
+      this._moveAwayWalk(target);
+      return;
+    }
+    if (hungerFood) {
+      this.retreatGapTicks = 0;
+      this._startEatingFood(hungerFood);
       this._moveAwayWalk(target);
       return;
     }
@@ -383,11 +392,24 @@ const kitManagerMethods = {
       return;
     }
 
-    const food = this.findGoldenApple() || this.findBestHealFood();
-    if (food) {
-      this._startEatingFood(food);
+    // Hunger refill: eat steak / golden carrots FIRST — never burn Golden Apples just for hunger!
+    const hungerFood = this.bot.food <= Math.min(14, this.survCfg.hungerThreshold || 16)
+      ? this.findBestHungerFood()
+      : null;
+    if (hungerFood) {
+      this._startEatingFood(hungerFood);
       this._moveAwayWalk(target);
       return;
+    }
+
+    // Golden Apple ONLY when canEatGoldenApple() permits (strictly respects 5.5s Regen cooldown & splash pot priority!)
+    if (this.canEatGoldenApple()) {
+      const gapple = this.findGoldenApple();
+      if (gapple) {
+        this._startEatingFood(gapple);
+        this._moveAwayWalk(target);
+        return;
+      }
     }
 
     this._moveAwayWalk(target);
@@ -570,6 +592,78 @@ const kitManagerMethods = {
     if (ench.mending > 0) score += 2;
 
     return score;
+  },
+
+  /**
+   * Fast synchronous scan: returns true if inventory contains any armor piece strictly better
+   * than what is currently worn (or filling an empty armor slot), respecting Elytra Spear kits.
+   */
+  hasBetterArmorInInventory() {
+    if (!this.bot || !this.bot.inventory || !this.bot.inventory.slots) return false;
+    const allItems = this.bot.inventory.items();
+    if (!allItems || allItems.length === 0) return false;
+
+    for (const spec of ARMOR_SLOTS) {
+      const worn = this.bot.inventory.slots[spec.slotIndex] || null;
+      if (spec.dest === 'torso' && worn && worn.name === 'elytra') {
+        const hasRocket = allItems.some((i) => i && i.name === 'firework_rocket');
+        const hasSpear = allItems.some(isSpearItem);
+        const hasMace = allItems.some((i) => i && i.name === 'mace');
+        if (hasRocket && hasSpear && !hasMace) continue;
+      }
+
+      const wornScore = worn ? this.scoreArmorItem(worn) : -1;
+      for (const item of allItems) {
+        if (!item || !item.name) continue;
+        if (item.slot === spec.slotIndex) continue;
+        const matchesSlot = item.name.endsWith(spec.suffix) || spec.extra.includes(item.name);
+        if (!matchesSlot) continue;
+        if (this.scoreArmorItem(item) > wornScore) {
+          return true;
+        }
+      }
+    }
+    return false;
+  },
+
+  /**
+   * Passive background auto-wear armor loop:
+   * Whenever armor is sitting in inventory (empty armor slot OR stronger upgrade), equips it
+   * cleanly without conflicting with Totems, eating, sorting, or active Elytra dives.
+   */
+  tickAutoWearArmor(options = {}) {
+    if (this.survCfg.autoWearArmor === false || !this.bot || !this.bot.inventory) return false;
+    if (
+      this.armorAutoEquipInFlight ||
+      this.sortingInProgress ||
+      this.equipBusy ||
+      this.isConsuming ||
+      this.pendingSplashPotion ||
+      this.totemEquipInFlight ||
+      this.totemSwapPending ||
+      this.totemDelayTimer ||
+      this.needsTotemSwap()
+    ) {
+      return false;
+    }
+    if (options.aerialBusy || (this.bot.entity && this.bot.entity.elytraFlying)) {
+      return false;
+    }
+
+    const now = Date.now();
+    const intervalMs = options.intervalMs !== undefined ? options.intervalMs : 900;
+    if ((now - (this.lastAutoArmorCheckAt || 0)) < intervalMs) return false;
+    this.lastAutoArmorCheckAt = now;
+
+    if (!this.hasBetterArmorInInventory()) return false;
+
+    this.armorAutoEquipInFlight = true;
+    this.equipBestArmor()
+      .catch(() => {})
+      .finally(() => {
+        this.armorAutoEquipInFlight = false;
+      });
+    return true;
   },
 
   /**

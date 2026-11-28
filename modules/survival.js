@@ -31,6 +31,8 @@ class SurvivalModule {
     this.offhandRetryBackoffMs = 0;
     this.equipBusy = false;
     this.sortingInProgress = false;
+    this.armorAutoEquipInFlight = false;
+    this.lastAutoArmorCheckAt = 0;
 
     // Shield state
     this.isShielding = false;
@@ -171,7 +173,9 @@ class SurvivalModule {
         'poisonous_potato',
         'pufferfish',
         'chorus_fruit',
-        'suspicious_stew'
+        'suspicious_stew',
+        'golden_apple',
+        'enchanted_golden_apple'
       ],
       offhand: false,
       returnToLastItem: true,
@@ -196,13 +200,91 @@ class SurvivalModule {
   }
 
   /**
-   * Critical HP Reset trigger (Priority 2): returns true at <= retreatHealthThreshold (default 5 HP)
-   * ONLY when the bot still has healing supplies left; if out of healing, stay in ENGAGING and fight to the death.
+   * Returns true if the bot currently has Absorption hearts active (from a Golden Apple or Totem).
+   */
+  hasAbsorptionEffect() {
+    if (!this.bot || !this.bot.entity) return false;
+    if (typeof this.bot.entity.absorption === 'number' && this.bot.entity.absorption > 0) return true;
+    const effects = this.bot.entity.effects;
+    if (!effects) return false;
+    const zeroBased = typeof this._usesZeroBasedEffectIds === 'function' ? this._usesZeroBasedEffectIds() : true;
+    const absId = zeroBased ? 21 : 22;
+    for (const eff of Object.values(effects)) {
+      if (!eff) continue;
+      if (eff.id === absId && (eff.duration === undefined || eff.duration < 0 || eff.duration > 20)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Returns true if eating a Golden Apple is genuinely smart right now (ZERO gapple spamming!):
+   * - Enforces a 5.5s gapple cooldown after finishing a gapple (lets Regeneration II + Absorption work).
+   * - Never eats another gapple while Regeneration is already active (unless critical HP <= 6 with no splash pots).
+   * - Never eats a gapple to heal HP while Splash Instant Health II potions are available!
+   */
+  canEatGoldenApple(options = {}) {
+    if (!this.bot || !this.bot.entity) return false;
+    const gapple = this.findGoldenApple();
+    if (!gapple) return false;
+
+    const now = Date.now();
+    const gappleCd = this.survCfg.gappleCooldownMs !== undefined ? this.survCfg.gappleCooldownMs : 5500;
+    const hasSplashHeal = Boolean(this.findHealingPotion());
+    const criticalHp = this.survCfg.criticalHealthThreshold !== undefined ? this.survCfg.criticalHealthThreshold : 6;
+    const regenActive = this.isBuffActive('regen');
+    const recentlyAte = (now - (this.justAteGappleAt || 0)) < gappleCd;
+
+    // Strategic pre-gap (refresh 4 absorption hearts at safe distance before re-engaging)
+    if (options.preGap) {
+      if (recentlyAte || regenActive || this.hasAbsorptionEffect()) return false;
+      if ((now - (this.justAteGappleAt || 0)) < 15000) return false;
+      return this.bot.health >= 14;
+    }
+
+    // In NethPot: NEVER slow-eat a 1.6s gapple for HP while Instant Health II splash pots are available!
+    if (hasSplashHeal && !options.allowWithSplashPots) {
+      return false;
+    }
+
+    // Never chain-spam gapples back-to-back while Regen II / Absorption from our last gapple is still active!
+    if ((recentlyAte || regenActive) && this.bot.health > criticalHp) {
+      return false;
+    }
+
+    const safeHp = this.survCfg.safeHealthThreshold || 16;
+    return this.bot.health < safeHp;
+  }
+
+  /**
+   * Critical HP Reset trigger (Priority 2):
+   * - In NethPot (when Splash Instant Health II potions are available): STAY in ENGAGING and inline
+   *   snap-pot / double-pot! Only retreat if HP drops to extreme emergency (<= 4.5 HP) so we never
+   *   turn our back and take free crits while holding 20 healing pots!
+   * - Without splash pots (Sword / Axe / Crystal / Mace): retreat at <= retreatHealthThreshold (default 9 HP),
+   *   UNLESS we just ate a Golden Apple and have Regeneration II + Absorption ticking above critical HP.
    */
   needsRetreat() {
     if (!this.bot.entity) return false;
     if (!this.hasHealingSupplies()) return false;
-    const retreatHp = this.survCfg.retreatHealthThreshold !== undefined ? this.survCfg.retreatHealthThreshold : 5;
+
+    const hasSplashHeal = Boolean(this.findHealingPotion());
+    if (hasSplashHeal) {
+      const potEmergencyHp = this.survCfg.nethpotEmergencyRetreatHp !== undefined
+        ? this.survCfg.nethpotEmergencyRetreatHp
+        : 4.5;
+      return this.bot.health <= potEmergencyHp;
+    }
+
+    // Don't keep retreating right after eating a gapple when Regen II + Absorption are protecting us
+    const criticalHp = this.survCfg.criticalHealthThreshold !== undefined ? this.survCfg.criticalHealthThreshold : 6;
+    const gappleCd = this.survCfg.gappleCooldownMs !== undefined ? this.survCfg.gappleCooldownMs : 5500;
+    if (((Date.now() - this.justAteGappleAt) < gappleCd || this.isBuffActive('regen')) && this.bot.health > criticalHp) {
+      return false;
+    }
+
+    const retreatHp = this.survCfg.retreatHealthThreshold !== undefined ? this.survCfg.retreatHealthThreshold : 9;
     return this.bot.health <= retreatHp;
   }
 
@@ -212,25 +294,29 @@ class SurvivalModule {
    */
   needsHealing() {
     if (!this.bot.entity) return false;
-    // Don't re-enter HEALING right after finishing a gapple (let absorption/regen work while fighting!)
-    if ((Date.now() - this.justAteGappleAt) < 2500 && this.bot.health > 5) return false;
 
-    // Intelligent Golden Apple healing: wait until active Regeneration runs out unless HP is critical
-    const criticalHp = this.survCfg.criticalHealthThreshold !== undefined ? this.survCfg.criticalHealthThreshold : 5;
-    if (this.isBuffActive('regen') && this.bot.health > criticalHp) {
-      return false;
+    const criticalHp = this.survCfg.criticalHealthThreshold !== undefined ? this.survCfg.criticalHealthThreshold : 6;
+    const gappleCd = this.survCfg.gappleCooldownMs !== undefined ? this.survCfg.gappleCooldownMs : 5500;
+
+    // Need normal saturation food if hunger is critically low (prefer steak/golden carrot, NOT gapple spam!)
+    const lowFood = this.bot.food <= Math.min(12, this.survCfg.hungerThreshold || 16);
+    if (lowFood && Boolean(this.findBestHungerFood())) {
+      return true;
     }
 
     // If we have a splash healing potion ready, stay in ENGAGING and quick-pot inline!
-    const retreatHp = this.survCfg.retreatHealthThreshold !== undefined ? this.survCfg.retreatHealthThreshold : 5;
-    if (this.findHealingPotion() && this.bot.health > retreatHp) {
+    if (this.findHealingPotion()) {
       return false;
     }
 
-    const healHp = this.survCfg.healHealthThreshold !== undefined ? this.survCfg.healHealthThreshold : 5;
+    // Don't re-enter HEALING right after finishing a gapple while Regeneration II / Absorption are active
+    if (((Date.now() - this.justAteGappleAt) < gappleCd || this.isBuffActive('regen')) && this.bot.health > criticalHp) {
+      return false;
+    }
+
+    const healHp = this.survCfg.healHealthThreshold !== undefined ? this.survCfg.healHealthThreshold : 10;
     const lowHealth = this.bot.health <= healHp;
-    const lowFood = this.bot.food <= Math.min(10, this.survCfg.hungerThreshold || 16);
-    return (lowHealth || lowFood) && Boolean(this.findBestHealFood());
+    return lowHealth && Boolean(this.findDrinkableHealPotion() || this.canEatGoldenApple() || this.findBestHungerFood());
   }
 
   /**
@@ -238,12 +324,19 @@ class SurvivalModule {
    */
   isRecovered() {
     if (!this.bot.entity) return true;
-    const safeHp = this.survCfg.safeHealthThreshold || 15;
-    if ((Date.now() - this.justAteGappleAt) < 2200 && this.bot.health >= Math.min(12, safeHp - 2)) {
+    const safeHp = this.survCfg.safeHealthThreshold || 16;
+    const gappleCd = this.survCfg.gappleCooldownMs !== undefined ? this.survCfg.gappleCooldownMs : 5500;
+
+    // Immediately re-engage after finishing 1 Golden Apple once HP >= 9 (Regen II + 4 Absorption = 17+ effective HP!)
+    if (
+      ((Date.now() - this.justAteGappleAt) < gappleCd || this.isBuffActive('regen')) &&
+      this.bot.health >= 9 &&
+      !this.findHealingPotion()
+    ) {
       return true;
     }
     const healthOk = this.bot.health >= safeHp;
-    const foodOk = this.bot.food >= Math.min(14, this.survCfg.hungerThreshold || 16);
+    const foodOk = this.bot.food >= Math.min(14, this.survCfg.hungerThreshold || 16) || !this.findBestHungerFood();
     return healthOk && foodOk;
   }
 
