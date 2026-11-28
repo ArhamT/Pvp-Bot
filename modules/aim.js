@@ -133,9 +133,25 @@ class SmoothAimer {
     const clampedPitch = clamp(targetPitch, -Math.PI / 2, Math.PI / 2);
     const useForce = options.force !== undefined ? Boolean(options.force) : this.combatForceLook;
     if (useForce) {
+      const prevYaw = this.bot.entity.yaw || 0;
+      const prevPitch = this.bot.entity.pitch || 0;
       const nextYaw = normalizeAngle(targetYaw);
+      const jumpYaw = Math.abs(normalizeAngle(nextYaw - prevYaw));
+      const jumpPitch = Math.abs(clampedPitch - prevPitch);
       if (typeof this.bot.look === 'function') {
         Promise.resolve(this.bot.look(nextYaw, clampedPitch, true)).catch(() => {});
+      }
+      // For block/crystal interactions (`requireServerSync: true`), if aim just snapped > ~12°,
+      // wait 1 tick so the server receives the exact new rotation before placeBlock/activateBlock fires.
+      if (options.requireServerSync) {
+        const syncThresh = options.syncThresholdRad !== undefined ? options.syncThresholdRad : 0.21;
+        if (jumpYaw > syncThresh || jumpPitch > syncThresh) {
+          return {
+            aligned: false,
+            yawErrorDeg: jumpYaw * RAD_TO_DEG,
+            pitchErrorDeg: jumpPitch * RAD_TO_DEG
+          };
+        }
       }
       return { aligned: true, yawErrorDeg: 0, pitchErrorDeg: 0 };
     }

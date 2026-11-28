@@ -65,6 +65,7 @@ class SurvivalModule {
     this.pendingPotRefillTime = 0;
     this.activePotChainUntil = 0;
     this.justAteGappleAt = 0;
+    this._seenNethPotSupply = false;
     this.activeBuffUntil = new Map();
     this.isXpMending = false;
     this.lastXpThrowTime = 0;
@@ -202,6 +203,29 @@ class SurvivalModule {
   }
 
   /**
+   * Returns true if the bot is fighting in a NethPot / PotPvP kit:
+   * Sword + Splash Healing / Buff Potions / Golden Apples, without Crystal/Anchor/Mace gear.
+   * Remembers `_seenNethPotSupply` for the current life so emptying all splash pots still keeps
+   * NethPot inline-fighting discipline (never starts running backwards!).
+   */
+  isNethPotKit() {
+    if (!this.bot || !this.bot.inventory) return false;
+    const items = this.bot.inventory.items();
+    let hasSword = false;
+    let hasPot = false;
+    let hasGapple = false;
+    for (const i of items) {
+      if (!i || !i.name) continue;
+      if (i.name === 'end_crystal' || i.name === 'respawn_anchor' || i.name === 'mace') return false;
+      if (i.name.endsWith('_sword')) hasSword = true;
+      else if (i.name === 'splash_potion' || i.name === 'potion') hasPot = true;
+      else if (i.name === 'golden_apple' || i.name === 'enchanted_golden_apple') hasGapple = true;
+    }
+    if (hasPot) this._seenNethPotSupply = true;
+    return hasSword && (hasPot || (this._seenNethPotSupply && hasGapple));
+  }
+
+  /**
    * Returns true if the bot currently has Absorption hearts active (from a Golden Apple or Totem).
    */
   hasAbsorptionEffect() {
@@ -238,11 +262,12 @@ class SurvivalModule {
     const regenActive = this.isBuffActive('regen');
     const recentlyAte = (now - (this.justAteGappleAt || 0)) < gappleCd;
 
-    // Strategic pre-gap (refresh 4 absorption hearts at safe distance before re-engaging)
+    // Strategic Absorption Golden Apple (HT1 NethPot: keep +4 Absorption hearts + Regen II active!)
     if (options.preGap) {
       if (recentlyAte || regenActive || this.hasAbsorptionEffect()) return false;
-      if ((now - (this.justAteGappleAt || 0)) < 15000) return false;
-      return this.bot.health >= 14;
+      const preGapInterval = this.isNethPotKit() ? 6500 : 15000;
+      if ((now - (this.justAteGappleAt || 0)) < preGapInterval) return false;
+      return this.bot.health >= 11;
     }
 
     // In NethPot: NEVER slow-eat a 1.6s gapple for HP while Instant Health II splash pots are available!
@@ -271,6 +296,12 @@ class SurvivalModule {
     if (!this.bot.entity) return false;
     if (!this.hasHealingSupplies()) return false;
 
+    // HT1 NethPot rule: NEVER run backwards / enter RETREATING in a NethPot fight!
+    // (Splash potting AND post-pot Golden Apple eating both happen inline while strafe-kiting in ENGAGING.)
+    if (this.isNethPotKit()) {
+      return false;
+    }
+
     const hasSplashHeal = Boolean(this.findHealingPotion());
     if (hasSplashHeal) {
       const potEmergencyHp = this.survCfg.nethpotEmergencyRetreatHp !== undefined
@@ -292,10 +323,12 @@ class SurvivalModule {
 
   /**
    * Returns true when bot needs a brief Golden Apple / food heal (no instant splash pots available).
-   * When splash healing potions ARE available, tickInlineCombatHeal() splashes them in-fight without running away.
+   * In NethPot kits, returns false so ALL potting, Absorption gappling, and out-of-pots gappling
+   * run inline inside ENGAGING without ever turning away into RETREATING/HEALING!
    */
   needsHealing() {
     if (!this.bot.entity) return false;
+    if (this.isNethPotKit()) return false;
 
     const criticalHp = this.survCfg.criticalHealthThreshold !== undefined ? this.survCfg.criticalHealthThreshold : 6;
     const gappleCd = this.survCfg.gappleCooldownMs !== undefined ? this.survCfg.gappleCooldownMs : 5500;

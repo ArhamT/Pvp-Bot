@@ -265,8 +265,9 @@ const anchorSkillMethods = {
 
       const aimStatus = this.aimer.stepTowardsPoint(cover.aimPos, {
         speedMultiplier: 3.0,
-        toleranceRad: 0.35,
-        force: true
+        toleranceRad: 0.2,
+        force: true,
+        requireServerSync: true
       });
       const equipRes = this._ensureItemHeld(cover.blockRecord);
       if (!equipRes.found) {
@@ -311,8 +312,9 @@ const anchorSkillMethods = {
 
       const aimStatus = this.aimer.stepTowardsPoint(plan.anchorRef.aimPos, {
         speedMultiplier: 3.0,
-        toleranceRad: 0.35,
-        force: true
+        toleranceRad: 0.2,
+        force: true,
+        requireServerSync: true
       });
       const equipRes = this._ensureItemHeld(anchorItem);
       if (this.stepDelayTicks > 0 || equipRes.swappedThisTick || !equipRes.held || !aimStatus.aligned) {
@@ -361,16 +363,18 @@ const anchorSkillMethods = {
         return false;
       }
 
-      const face = this._findVisibleBlockFace(plan.anchorPos);
-      if (!face) {
+      const faceInfo = this._findVisibleBlockFaceInfo(plan.anchorPos);
+      if (!faceInfo) {
         this._resetOffensiveState(true);
         return false;
       }
-      const faceAim = plan.anchorPos.offset(0.5 + face.x * 0.5, 0.5 + face.y * 0.5, 0.5 + face.z * 0.5);
+      const face = faceInfo.face;
+      const faceAim = faceInfo.aimPos || plan.anchorPos.offset(0.5 + face.x * 0.5, 0.5 + face.y * 0.5, 0.5 + face.z * 0.5);
       const aimStatus = this.aimer.stepTowardsPoint(faceAim, {
         speedMultiplier: 3.0,
-        toleranceRad: 0.35,
-        force: true
+        toleranceRad: 0.18,
+        force: true,
+        requireServerSync: true
       });
       const equipRes = this._ensureItemHeld(glowstoneItem);
       if (this.stepDelayTicks > 0 || equipRes.swappedThisTick || !equipRes.held || !aimStatus.aligned) {
@@ -391,13 +395,14 @@ const anchorSkillMethods = {
 
     // Step 3: Mandatory Hotbar Swap to non-glowstone slot (Totem, Sword, Axe, Empty) before detonating
     if (this.state === 'ANCHOR_SWITCH_SLOT') {
-      const face = this._findVisibleBlockFace(plan.anchorPos);
-      if (!face) {
+      const faceInfo = this._findVisibleBlockFaceInfo(plan.anchorPos);
+      if (!faceInfo) {
         this._resetOffensiveState(true);
         return false;
       }
-      const faceAim = plan.anchorPos.offset(0.5 + face.x * 0.5, 0.5 + face.y * 0.5, 0.5 + face.z * 0.5);
-      this.aimer.stepTowardsPoint(faceAim, { speedMultiplier: 3.0, toleranceRad: 0.35, force: true });
+      const face = faceInfo.face;
+      const faceAim = faceInfo.aimPos || plan.anchorPos.offset(0.5 + face.x * 0.5, 0.5 + face.y * 0.5, 0.5 + face.z * 0.5);
+      this.aimer.stepTowardsPoint(faceAim, { speedMultiplier: 3.0, toleranceRad: 0.18, force: true });
       if (this.stepDelayTicks > 0) return true;
 
       const heldName = this.bot.heldItem ? this.bot.heldItem.name : '';
@@ -471,16 +476,18 @@ const anchorSkillMethods = {
         return false;
       }
 
-      const face = this._findVisibleBlockFace(plan.anchorPos);
-      if (!face) {
+      const faceInfo = this._findVisibleBlockFaceInfo(plan.anchorPos);
+      if (!faceInfo) {
         this._resetOffensiveState(true);
         return false;
       }
-      const faceAim = plan.anchorPos.offset(0.5 + face.x * 0.5, 0.5 + face.y * 0.5, 0.5 + face.z * 0.5);
+      const face = faceInfo.face;
+      const faceAim = faceInfo.aimPos || plan.anchorPos.offset(0.5 + face.x * 0.5, 0.5 + face.y * 0.5, 0.5 + face.z * 0.5);
       const aimStatus = this.aimer.stepTowardsPoint(faceAim, {
         speedMultiplier: 3.0,
-        toleranceRad: 0.35,
-        force: true
+        toleranceRad: 0.18,
+        force: true,
+        requireServerSync: true
       });
 
       if (this.stepDelayTicks > 0 || !aimStatus.aligned) {

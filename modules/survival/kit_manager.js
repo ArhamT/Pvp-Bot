@@ -511,6 +511,40 @@ const kitManagerMethods = {
   },
 
   /**
+   * HT1 NethPot Strafe-Kite while eating a Golden Apple or drinking a buff potion:
+   * Keeps facing the opponent (ready for instant sword swing the millisecond eating finishes!)
+   * and strafes hard sideways (`left`/`right`) instead of slowly walking straight backwards!
+   */
+  _strafeKiteWhileEating(target) {
+    if (!target || !target.isValid || !this.bot.entity) {
+      clearMovementControls(this.bot);
+      return;
+    }
+
+    this.aimer.stepTowardsEntity(target, { heightOffset: 1.15, speedMultiplier: 2.0 });
+    const dist = this.bot.entity.position.distanceTo(target.position);
+
+    this.healStrafeTicks = (this.healStrafeTicks || 0) - 1;
+    if (this.healStrafeTicks <= 0) {
+      this.healStrafeDir = -(this.healStrafeDir || 1);
+      this.healStrafeTicks = 9 + Math.floor(Math.random() * 6);
+    }
+
+    const yaw = this.bot.entity.yaw || 0;
+    const strafeYaw = yaw - (this.healStrafeDir * Math.PI) / 2;
+    if (!this._isYawWalkable(strafeYaw)) {
+      this.healStrafeDir = -this.healStrafeDir;
+    }
+
+    this.bot.setControlState('sprint', false); // 100% NoSlow safe while consuming
+    this.bot.setControlState('jump', false);
+    this.bot.setControlState('forward', dist > 5.5);
+    this.bot.setControlState('back', dist < 2.6);
+    this.bot.setControlState('left', this.healStrafeDir < 0);
+    this.bot.setControlState('right', this.healStrafeDir > 0);
+  },
+
+  /**
    * Obstacle-aware evasive walk while eating or drinking (sprint=false for 100% NoSlow safety).
    * Automatically routes around walls, pillars, and corners and changes direction when stuck.
    */
@@ -782,6 +816,7 @@ const kitManagerMethods = {
       return items.find((i) => i && i.name === 'elytra') || items.find((i) => i && i.name.endsWith('_chestplate')) || null;
     };
 
+    const isNethPot = this.isNethPotKit();
     const layoutPlan = isMaceElytraKit
       ? [
           { quickbarIndex: 0, picker: () => findByPriority(SWORD_PRIORITY) },
@@ -795,17 +830,29 @@ const kitManagerMethods = {
           { quickbarIndex: 7, picker: () => findChestOrElytra() || findByPriority(GAPPLE_PRIORITY) },
           { quickbarIndex: 8, picker: () => findByPriority(['totem_of_undying']) || findByPriority(GAPPLE_PRIORITY) || findByPriority(['water_bucket']) || this.findHealingPotion(claimedSlots) }
         ]
-      : [
-          { quickbarIndex: 0, picker: () => findByPriority(SWORD_PRIORITY) },
-          { quickbarIndex: 1, picker: () => findByPriority(['obsidian']) || findByPriority(AXE_PRIORITY) },
-          { quickbarIndex: 2, picker: () => findByPriority(['end_crystal']) || findByPriority(GAPPLE_PRIORITY) },
-          { quickbarIndex: 3, picker: () => findByPriority(['respawn_anchor']) || findByPriority(['ender_pearl']) },
-          { quickbarIndex: 4, picker: () => findByPriority(['glowstone', 'water_bucket', 'cobweb']) },
-          { quickbarIndex: 5, picker: () => findByPriority(GAPPLE_PRIORITY) || this.findHealingPotion(claimedSlots) },
-          { quickbarIndex: 6, picker: () => findByPriority(['ender_pearl']) || this.findHealingPotion(claimedSlots) },
-          { quickbarIndex: 7, picker: () => findByPriority(AXE_PRIORITY) || this.findHealingPotion(claimedSlots) },
-          { quickbarIndex: 8, picker: () => findByPriority(['totem_of_undying']) || this.findHealingPotion(claimedSlots) || findByPriority(['water_bucket']) }
-        ];
+      : (isNethPot
+          ? [
+              { quickbarIndex: 0, picker: () => findByPriority(SWORD_PRIORITY) },
+              { quickbarIndex: 1, picker: () => findByPriority(GAPPLE_PRIORITY) },
+              { quickbarIndex: 2, picker: () => findByPriority(['ender_pearl']) || findByPriority(AXE_PRIORITY) },
+              { quickbarIndex: 3, picker: () => findByPriority(['golden_carrot', 'cooked_beef', 'cooked_porkchop']) || this.findHealingPotion(claimedSlots) },
+              { quickbarIndex: 4, picker: () => this.findHealingPotion(claimedSlots) },
+              { quickbarIndex: 5, picker: () => this.findHealingPotion(claimedSlots) },
+              { quickbarIndex: 6, picker: () => this.findHealingPotion(claimedSlots) },
+              { quickbarIndex: 7, picker: () => this.findHealingPotion(claimedSlots) },
+              { quickbarIndex: 8, picker: () => this.findHealingPotion(claimedSlots) || findByPriority(['totem_of_undying']) }
+            ]
+          : [
+              { quickbarIndex: 0, picker: () => findByPriority(SWORD_PRIORITY) },
+              { quickbarIndex: 1, picker: () => findByPriority(['obsidian']) || findByPriority(AXE_PRIORITY) },
+              { quickbarIndex: 2, picker: () => findByPriority(['end_crystal']) || findByPriority(GAPPLE_PRIORITY) },
+              { quickbarIndex: 3, picker: () => findByPriority(['respawn_anchor']) || findByPriority(['ender_pearl']) },
+              { quickbarIndex: 4, picker: () => findByPriority(['glowstone', 'water_bucket', 'cobweb']) },
+              { quickbarIndex: 5, picker: () => findByPriority(GAPPLE_PRIORITY) || this.findHealingPotion(claimedSlots) },
+              { quickbarIndex: 6, picker: () => findByPriority(['ender_pearl']) || this.findHealingPotion(claimedSlots) },
+              { quickbarIndex: 7, picker: () => findByPriority(AXE_PRIORITY) || this.findHealingPotion(claimedSlots) },
+              { quickbarIndex: 8, picker: () => findByPriority(['totem_of_undying']) || this.findHealingPotion(claimedSlots) || findByPriority(['water_bucket']) }
+            ]);
 
     const clickDelayMs = this.survCfg.inventoryClickDelayMs !== undefined ? this.survCfg.inventoryClickDelayMs : 120;
     let consecutiveFailures = 0;

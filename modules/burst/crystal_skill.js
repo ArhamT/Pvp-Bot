@@ -269,7 +269,12 @@ const crystalSkillMethods = {
         this._enterState(nextState);
         return true;
       }
-      const aimStatus = this.aimer.stepTowardsPoint(cover.aimPos, { speedMultiplier: 3.0, toleranceRad: 0.35, force: true });
+      const aimStatus = this.aimer.stepTowardsPoint(cover.aimPos, {
+        speedMultiplier: 3.0,
+        toleranceRad: 0.2,
+        force: true,
+        requireServerSync: true
+      });
       const equipRes = this._ensureItemHeld(cover.blockRecord);
       if (!equipRes.found) {
         this._enterState(nextState);
@@ -312,8 +317,9 @@ const crystalSkillMethods = {
 
       const aimStatus = this.aimer.stepTowardsPoint(plan.obsidianRef.aimPos, {
         speedMultiplier: 3.0,
-        toleranceRad: 0.35,
-        force: true
+        toleranceRad: 0.2,
+        force: true,
+        requireServerSync: true
       });
       const equipRes = this._ensureItemHeld(obsItem);
       if (this.stepDelayTicks > 0 || equipRes.swappedThisTick || !equipRes.held || !aimStatus.aligned) {
@@ -364,8 +370,9 @@ const crystalSkillMethods = {
       const topFaceAim = topVis.aimPos;
       const aimStatus = this.aimer.stepTowardsPoint(topFaceAim, {
         speedMultiplier: 3.0,
-        toleranceRad: 0.35,
-        force: true
+        toleranceRad: 0.2,
+        force: true,
+        requireServerSync: true
       });
       const equipRes = this._ensureItemHeld(crystalItem);
       if (this.stepDelayTicks > 0 || equipRes.swappedThisTick || !equipRes.held || !aimStatus.aligned) {
@@ -417,11 +424,12 @@ const crystalSkillMethods = {
         return true;
       }
 
-      const aimPos = crystalEntity ? crystalEntity.position.offset(0, 0.5, 0) : plan.blastPos.offset(0, 0.5, 0);
+      const aimPos = crystalEntity ? crystalEntity.position.offset(0, 0.85, 0) : plan.blastPos.offset(0, 0.85, 0);
       const aimStatus = this.aimer.stepTowardsPoint(aimPos, {
         speedMultiplier: 3.0,
-        toleranceRad: 0.4,
-        force: true
+        toleranceRad: 0.26,
+        force: true,
+        requireServerSync: true
       });
 
       if (!crystalEntity) {

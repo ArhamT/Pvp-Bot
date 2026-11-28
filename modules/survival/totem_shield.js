@@ -660,7 +660,7 @@ const totemShieldMethods = {
   },
 
   requestShield(reason = 'burst', ticks = 8) {
-    if (this.survCfg.shieldEnabled === false || !this.bot || !this.bot.entity) return false;
+    if (this.survCfg.shieldEnabled === false || !this.bot || !this.bot.entity || this.isConsuming) return false;
     const now = Date.now();
     if (this.isShieldOnCooldown(now)) return false;
     const offhand = this.getOffhandItem();

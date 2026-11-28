@@ -450,6 +450,7 @@ const potionsFoodMethods = {
 
   _handleClearBuffs() {
     this.activeBuffUntil.clear();
+    this._seenNethPotSupply = false;
   },
 
   _markBuffApplied(kind) {
@@ -653,10 +654,12 @@ const potionsFoodMethods = {
       this._restoreHotbarWeapon();
     }
 
-    // 0b. If currently consuming (drinking potion OR eating pre-gap/food), walk safely without sprinting!
-    //     Abort immediately if rushed at low HP so we can snap-pot instead of taking free crits.
+    // 0b. If currently consuming (drinking potion OR eating Absorption/emergency gapple/food):
+    //     In NethPot, strafe-kite FACING the opponent (never turn back & walk backwards slowly!).
+    //     Abort immediately if rushed at low HP while holding splash pots so we can snap-pot instead!
     if (this.isConsuming) {
-      const criticalAbort = dist < 3.2 && this.bot.health <= (this.survCfg.nethpotDoublePotThreshold || 8) && Boolean(this.findHealingPotion());
+      const hasSplash = Boolean(this.findHealingPotion());
+      const criticalAbort = dist < 3.2 && this.bot.health <= (this.survCfg.nethpotDoublePotThreshold || 8) && hasSplash;
       const drinkRushAbort = this.isDrinkingPotion && dist < 2.8 && this.bot.health < 9;
       if ((now - this.consumeStartTime) > (this.survCfg.eatTimeoutMs || 3500) || criticalAbort || drinkRushAbort) {
         try { this.bot.deactivateItem(); } catch (_) {}
@@ -664,7 +667,11 @@ const potionsFoodMethods = {
         this.isDrinkingPotion = false;
         if (!criticalAbort) return false;
       } else {
-        this._moveAwayWalk(target);
+        if (this.isNethPotKit() && typeof this._strafeKiteWhileEating === 'function') {
+          this._strafeKiteWhileEating(target);
+        } else {
+          this._moveAwayWalk(target);
+        }
         return true;
       }
     }
@@ -750,20 +757,54 @@ const potionsFoodMethods = {
       }
     }
 
-    // 4. HT1 NethPot Strategic Pre-Gap (1 Golden Apple for 4 Absorption hearts ONLY at genuinely safe distance >= 8.5b,
-    //    when no Absorption/Regen is active and >= 15s since last gapple — NEVER spammed!)
+    const inNethPot = this.isNethPotKit();
+
+    // 4. HT1 NethPot Absorption Golden Apple Maintenance:
+    //    Always keep +4 Absorption hearts + Regeneration II up! Triggers at dist >= 4.2b in NethPot
+    //    (7.5b in other kits) whenever Absorption is missing, HP >= 11, and >= 6.5s since last gapple.
+    const preGapDist = inNethPot ? 4.2 : 7.5;
     if (
       !isGlidingAirborne &&
       !this.isConsuming &&
       !this.equipBusy &&
-      dist >= 8.5 &&
+      dist >= preGapDist &&
       this.canEatGoldenApple({ preGap: true })
     ) {
       const gapple = this.findGoldenApple();
       if (gapple) {
         this._startEatingFood(gapple);
-        this._moveAwayWalk(target);
+        if (inNethPot && typeof this._strafeKiteWhileEating === 'function') {
+          this._strafeKiteWhileEating(target);
+        } else {
+          this._moveAwayWalk(target);
+        }
         return true;
+      }
+    }
+
+    // 4b. HT1 NethPot Inline Out-Of-Pots Golden Apple & Hunger Refill (ZERO running backwards!):
+    //     When all Splash Healing Potions are empty and HP <= 12 (respecting 5.5s Regen cooldown!),
+    //     eat 1 Golden Apple inline while strafe-kiting facing the opponent, then immediately re-engage!
+    if (inNethPot && !isGlidingAirborne && !this.isConsuming && !this.equipBusy) {
+      if (this.bot.health <= 12 && this.canEatGoldenApple()) {
+        const gapple = this.findGoldenApple();
+        if (gapple) {
+          this._startEatingFood(gapple);
+          if (typeof this._strafeKiteWhileEating === 'function') {
+            this._strafeKiteWhileEating(target);
+          }
+          return true;
+        }
+      }
+      if (this.bot.food <= 12 && (dist >= 3.8 || this.bot.food <= 8)) {
+        const hungerFood = this.findBestHungerFood();
+        if (hungerFood) {
+          this._startEatingFood(hungerFood);
+          if (typeof this._strafeKiteWhileEating === 'function') {
+            this._strafeKiteWhileEating(target);
+          }
+          return true;
+        }
       }
     }
 

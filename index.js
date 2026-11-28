@@ -397,9 +397,20 @@ class PvPBotController {
       }
     });
 
-    bot.on('messagestr', (message) => {
+    bot.on('messagestr', (message, messagePosition) => {
+      // Ignore action-bar HUD updates (`game_info`), which servers resend 10–20 times/sec
+      if (messagePosition === 'game_info') return;
       const text = stripColorCodes(message);
       if (!text) return;
+
+      // Deduplicate identical consecutive chat/system lines within 3 seconds
+      const now = Date.now();
+      if (text === this._lastChatLogText && (now - (this._lastChatLogAt || 0)) < 3000) {
+        return;
+      }
+      this._lastChatLogText = text;
+      this._lastChatLogAt = now;
+
       this.log(`[CHAT] ${text}`);
       this._handleServerAuthPrompt(text);
       this._handleDuelsRejoinTrigger(text);
@@ -478,7 +489,13 @@ class PvPBotController {
 
     if (this.combat) this.combat.stopMovement();
     if (this.ranged) this.ranged.cancel();
-    if (this.survival) this.survival.stopConsumption();
+    // Never interrupt an active Golden Apple / food consume when transitioning into RETREATING or HEALING!
+    const preserveConsume = Boolean(
+      this.survival &&
+      this.survival.isConsuming &&
+      (nextState === STATES.RETREATING || nextState === STATES.HEALING)
+    );
+    if (this.survival && !preserveConsume) this.survival.stopConsumption();
     if (this.burst) this.burst.cancel();
     if (this.cart) this.cart.cancel();
     if (this.aerial) this.aerial.cancel();
@@ -679,11 +696,12 @@ class PvPBotController {
       return;
     }
 
-    // 2. Emergency retreat check (single authoritative check per tick)
+    // 2. Emergency retreat check (never interrupt an active Golden Apple eat mid-bite on getting hit!)
     if (
       target &&
       target.isValid &&
       this.state === STATES.ENGAGING &&
+      !this.survival.isConsuming &&
       this.survival.needsRetreat()
     ) {
       if (this.burst && this.burst.state !== 'IDLE') this.burst.cancel();
@@ -883,7 +901,7 @@ class PvPBotController {
       return;
     }
 
-    if (this.survival.needsHealing()) {
+    if (!this.survival.isConsuming && this.survival.needsHealing()) {
       // If enemy is right in melee range (< 5.0b) and we need to eat a gapple/food, RETREAT first so we don't eat in their face!
       if (dist < 5.0 && !this.survival.findHealingPotion()) {
         this.transitionState(STATES.RETREATING, `creating gap before heal (${this.bot.health.toFixed(1)} HP)`);

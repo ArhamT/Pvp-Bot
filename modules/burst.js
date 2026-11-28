@@ -194,11 +194,15 @@ class BurstModule {
     return this._findItem(SWORD_PRIORITY, false);
   }
 
-  _findVisibleBlockFace(blockPos) {
-    const vis = findVisibleBlockFace(this.bot, blockPos, {
+  _findVisibleBlockFaceInfo(blockPos) {
+    return findVisibleBlockFace(this.bot, blockPos, {
       aimer: this.aimer,
       maxReach: 4.5
     });
+  }
+
+  _findVisibleBlockFace(blockPos) {
+    const vis = this._findVisibleBlockFaceInfo(blockPos);
     return vis ? vis.face : null;
   }
 
