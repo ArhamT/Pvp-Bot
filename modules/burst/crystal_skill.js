@@ -59,7 +59,7 @@ const crystalSkillMethods = {
     if (!this.bot || typeof this.bot.blockAt !== 'function') return null;
 
     const botPos = this.bot.entity.position;
-    const maxCrystalRange = this.burstCfg.crystalMaxRange || 4.5;
+    const maxCrystalRange = this.burstCfg.crystalMaxRange || 6.0;
     if (botPos.distanceTo(target.position) > maxCrystalRange) return null;
 
     const obsidianItem = this._findItem('obsidian');
@@ -139,7 +139,7 @@ const crystalSkillMethods = {
           );
           const feetShield = findFeetBlastShieldSpot(this, blastPos, basePos);
           const coverSpot = feetShield.spot;
-          if (feetShield.needed && !coverSpot && rawSelfDmg > 4.0) continue;
+          if (feetShield.needed && !coverSpot && rawSelfDmg > 6.5 && (this.bot.health - rawSelfDmg) <= minSafeHp) continue;
 
           const effectiveSelfDmg = coverSpot
             ? this.estimateBlastDamage(
@@ -151,7 +151,8 @@ const crystalSkillMethods = {
               )
             : rawSelfDmg;
 
-          if (targetDmg <= effectiveSelfDmg) continue;
+          const allowAggressiveTrade = this._isHoldingOffhandTotem() && (lowTargetHp || targetDmg >= 7.5);
+          if (targetDmg < (allowAggressiveTrade ? effectiveSelfDmg * 0.85 : effectiveSelfDmg)) continue;
           if ((this.bot.health - effectiveSelfDmg) <= minSafeHp) continue;
 
           const score = targetDmg - effectiveSelfDmg * 1.35 - (needsObsidian ? 1.0 : 0);
@@ -185,7 +186,7 @@ const crystalSkillMethods = {
       return false;
     }
 
-    const maxChain = this._isInTotemPunishWindow() ? 4 : 3;
+    const maxChain = this._isInTotemPunishWindow() ? 6 : 5;
     if (currentChainCount >= maxChain) return false;
     if (!this._findItem('end_crystal')) return false;
 
@@ -246,7 +247,7 @@ const crystalSkillMethods = {
       this._resetOffensiveState(true);
       return false;
     }
-    if (target && target.isValid && target.position && this.bot.entity.position.distanceTo(target.position) > 5.8) {
+    if (target && target.isValid && target.position && this.bot.entity.position.distanceTo(target.position) > 6.8) {
       this._resetOffensiveState(true);
       return false;
     }
@@ -268,7 +269,7 @@ const crystalSkillMethods = {
         this._enterState(nextState);
         return true;
       }
-      const aimStatus = this.aimer.stepTowardsPoint(cover.aimPos, { speedMultiplier: 2.0, toleranceRad: 0.2 });
+      const aimStatus = this.aimer.stepTowardsPoint(cover.aimPos, { speedMultiplier: 3.0, toleranceRad: 0.35, force: true });
       const equipRes = this._ensureItemHeld(cover.blockRecord);
       if (!equipRes.found) {
         this._enterState(nextState);
@@ -290,7 +291,7 @@ const crystalSkillMethods = {
           Promise.resolve(this.bot.placeBlock(refBlock, cover.face)).catch(() => {});
         }
       }
-      this.stepDelayTicks = this.placeDelayTicks;
+      this.stepDelayTicks = 0;
       this._enterState(nextState);
       return true;
     }
@@ -310,8 +311,9 @@ const crystalSkillMethods = {
       }
 
       const aimStatus = this.aimer.stepTowardsPoint(plan.obsidianRef.aimPos, {
-        speedMultiplier: 2.0,
-        toleranceRad: 0.2
+        speedMultiplier: 3.0,
+        toleranceRad: 0.35,
+        force: true
       });
       const equipRes = this._ensureItemHeld(obsItem);
       if (this.stepDelayTicks > 0 || equipRes.swappedThisTick || !equipRes.held || !aimStatus.aligned) {
@@ -333,7 +335,7 @@ const crystalSkillMethods = {
         Promise.resolve(this.bot.placeBlock(refBlock, plan.obsidianRef.face)).catch(() => {});
       }
 
-      this.stepDelayTicks = this.placeDelayTicks;
+      this.stepDelayTicks = 0;
       this._enterState('CRYSTAL_PLACE_CRYSTAL');
       return true;
     }
@@ -342,7 +344,7 @@ const crystalSkillMethods = {
     if (this.state === 'CRYSTAL_PLACE_CRYSTAL') {
       const baseBlock = this.bot.blockAt(plan.basePos);
       if (!baseBlock || (baseBlock.name !== 'obsidian' && baseBlock.name !== 'bedrock')) {
-        if (this.stateTicks < 10) return true;
+        if (this.stateTicks < 5) return true;
         this._resetOffensiveState(true);
         return false;
       }
@@ -361,8 +363,9 @@ const crystalSkillMethods = {
 
       const topFaceAim = topVis.aimPos;
       const aimStatus = this.aimer.stepTowardsPoint(topFaceAim, {
-        speedMultiplier: 2.0,
-        toleranceRad: 0.2
+        speedMultiplier: 3.0,
+        toleranceRad: 0.35,
+        force: true
       });
       const equipRes = this._ensureItemHeld(crystalItem);
       if (this.stepDelayTicks > 0 || equipRes.swappedThisTick || !equipRes.held || !aimStatus.aligned) {
@@ -380,23 +383,56 @@ const crystalSkillMethods = {
         Promise.resolve(this.bot.placeEntity(baseBlock, new Vec3(0, 1, 0))).catch(() => {});
       }
 
-      this.stepDelayTicks = this.placeDelayTicks;
+      this.stepDelayTicks = 0;
       this._enterState('CRYSTAL_DETONATE');
       return true;
     }
 
-    // Step 3: Spawn-Tick Crystal Detonation + Instant HT1 Double-Pop / Triple-Pop Chain!
+    // Step 3: Spawn-Tick Crystal Detonation + Zero-Stall HT1 Double-Pop / Multi-Pop Chain!
     if (this.state === 'CRYSTAL_DETONATE') {
       const crystalEntity = (plan.spawnedCrystal && plan.spawnedCrystal.isValid)
         ? plan.spawnedCrystal
         : this._findCrystalEntityNear(plan.blastPos, 2.5);
+
+      // If _handleEntitySpawn already popped this crystal on its spawn tick, immediately chain Double-Pop!
+      if (plan.spawnPopFired && (!crystalEntity || !crystalEntity.isValid)) {
+        const nextChain = (plan.chainCount || 0) + 1;
+        if (plan.basePos && this._canContinueDoublePop(target, plan.basePos, nextChain)) {
+          this.activePlan = {
+            kind: 'crystal',
+            basePos: plan.basePos,
+            blastPos: plan.basePos.offset(0.5, 1.0, 0.5),
+            needsObsidian: false,
+            obsidianRef: null,
+            coverSpot: null,
+            spawnedCrystal: null,
+            spawnPopFired: false,
+            chainCount: nextChain
+          };
+          this._enterState('CRYSTAL_PLACE_CRYSTAL');
+          this.stepDelayTicks = 0;
+          return true;
+        }
+        this._resetOffensiveState(true);
+        return true;
+      }
+
       const aimPos = crystalEntity ? crystalEntity.position.offset(0, 0.5, 0) : plan.blastPos.offset(0, 0.5, 0);
       const aimStatus = this.aimer.stepTowardsPoint(aimPos, {
-        speedMultiplier: 2.0,
-        toleranceRad: 0.3
+        speedMultiplier: 3.0,
+        toleranceRad: 0.4,
+        force: true
       });
 
-      if (!crystalEntity || (this.stepDelayTicks > 0 && !plan.spawnedCrystal) || !aimStatus.aligned) {
+      if (!crystalEntity) {
+        if (this.stateTicks >= 6) {
+          this._resetOffensiveState(true);
+          return false;
+        }
+        return true;
+      }
+
+      if ((this.stepDelayTicks > 0 && !plan.spawnedCrystal) || !aimStatus.aligned) {
         return true;
       }
 
@@ -415,10 +451,11 @@ const crystalSkillMethods = {
           obsidianRef: null,
           coverSpot: null,
           spawnedCrystal: null,
+          spawnPopFired: false,
           chainCount: nextChain
         };
         this._enterState('CRYSTAL_PLACE_CRYSTAL');
-        this.stepDelayTicks = this.placeDelayTicks;
+        this.stepDelayTicks = 0;
         return true;
       }
 

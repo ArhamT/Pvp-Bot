@@ -321,7 +321,7 @@ class BurstModule {
 
     // Priority #3: Close-Quarters Respawn Anchor Combo (Overworld / The End only, <= 3.6b)
     // Blast Shield -> Anchor -> 1x Glowstone -> Mandatory Non-Glowstone Swap -> Detonate -> Crystal Chain
-    const anchorRange = this.burstCfg.anchorMaxRange !== undefined ? this.burstCfg.anchorMaxRange : 3.6;
+    const anchorRange = this.burstCfg.anchorMaxRange !== undefined ? this.burstCfg.anchorMaxRange : 4.6;
     let bestAnchor = null;
     if (this._canUseRespawnAnchor() && targetDist <= anchorRange) {
       bestAnchor = this._findBestAnchorPlacement(target, predictedFeet);
@@ -346,7 +346,7 @@ class BurstModule {
     if (
       this.burstCfg.crystalEnabled !== false &&
       this._findItem('end_crystal') &&
-      targetDist <= (this.burstCfg.crystalMaxRange || 4.5)
+      targetDist <= (this.burstCfg.crystalMaxRange || 6.0)
     ) {
       if (targetSurrounded) {
         bestCrystal = planSurroundPressurePlacement(this, target, predictedFeet);

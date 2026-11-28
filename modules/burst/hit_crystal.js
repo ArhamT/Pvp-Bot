@@ -135,8 +135,8 @@ const hitCrystalMethods = {
     if ((now - this.lastCrystalTime) < crystalCd) return null;
     if ((now - this.lastHitCrystalTime) < hitCd) return null;
 
-    // Require sword cooldown >= 0.85 so sprint-knockback actually launches the opponent!
-    if (this.combat && typeof this.combat.getCooldownProgress === 'function' && this.combat.getCooldownProgress() < 0.85) {
+    // Require sword cooldown >= 0.55 so sprint-knockback launches opponent quickly without stalling CPvP cadence
+    if (this.combat && typeof this.combat.getCooldownProgress === 'function' && this.combat.getCooldownProgress() < 0.55) {
       return null;
     }
 
@@ -177,7 +177,7 @@ const hitCrystalMethods = {
     }
 
     const torsoPos = target.position.offset(0, (target.height || 1.8) * 0.65, 0);
-    const aimStatus = this.aimer.stepTowardsPoint(torsoPos, { speedMultiplier: 2.0, toleranceRad: 0.22 });
+    const aimStatus = this.aimer.stepTowardsPoint(torsoPos, { speedMultiplier: 3.0, toleranceRad: 0.32, force: true });
     const equipRes = this._ensureItemHeld(swordRecord);
 
     if (typeof this.bot.setControlState === 'function') {
@@ -207,7 +207,7 @@ const hitCrystalMethods = {
     }
 
     this.activePlan = trajPlan;
-    this.stepDelayTicks = 1;
+    this.stepDelayTicks = 0;
     this._enterState(
       trajPlan.coverSpot
         ? 'CRYSTAL_COVER'

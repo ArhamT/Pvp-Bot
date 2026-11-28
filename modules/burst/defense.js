@@ -99,7 +99,7 @@ const burstDefenseMethods = {
       ) {
         this.activePlan.spawnPopFired = true;
         if (this.aimer) {
-          this.aimer.stepTowardsPoint(entity.position.offset(0, 0.5, 0), { speedMultiplier: 2.4, toleranceRad: 0.35 });
+          this.aimer.stepTowardsPoint(entity.position.offset(0, 0.5, 0), { speedMultiplier: 3.0, toleranceRad: 0.4, force: true });
         }
         try {
           this.bot.attack(entity);

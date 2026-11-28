@@ -111,7 +111,7 @@
   },
   "burst": {
     "minBurstHealth": 9,
-    "crystalPlaceDelayMs": 50,
+    "crystalPlaceDelayMs": 0,
     "scanRadius": 4.5,
     "crystalEnabled": true,
     "anchorEnabled": true,
@@ -119,8 +119,8 @@
     "surroundPressureEnabled": true,
     "doublePopEnabled": true,
     "cityMineEnabled": true,
-    "anchorMaxRange": 3.6,
-    "crystalMaxRange": 4.5,
+    "anchorMaxRange": 4.6,
+    "crystalMaxRange": 6.0,
     "hitCrystalMaxRange": 3.2,
     "feetBlastShieldRange": 3.5,
     "antiExplosiveEnabled": true,
@@ -128,9 +128,9 @@
     "windChargeLaunchEnabled": false,
     "windChargeMinFallDistance": 3.0,
     "windChargeCooldownMs": 2600,
-    "crystalCooldownMs": 50,
-    "hitCrystalCooldownMs": 250,
-    "anchorCooldownMs": 120
+    "crystalCooldownMs": 25,
+    "hitCrystalCooldownMs": 150,
+    "anchorCooldownMs": 50
   },
   "tntCart": {
     "enabled": false,

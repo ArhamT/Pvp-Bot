@@ -119,7 +119,7 @@ const anchorSkillMethods = {
     if (!this.bot || typeof this.bot.blockAt !== 'function') return null;
 
     const botPos = this.bot.entity.position;
-    const maxAnchorRange = this.burstCfg.anchorMaxRange || 4.0;
+    const maxAnchorRange = this.burstCfg.anchorMaxRange || 4.6;
     if (botPos.distanceTo(target.position) > maxAnchorRange) return null;
 
     const scanRadius = this.burstCfg.scanRadius || 4.5;
@@ -172,13 +172,14 @@ const anchorSkillMethods = {
           const rawSelfDmg = this.estimateBlastDamage(blastPos, botPos, this.bot.entity, ANCHOR_POWER);
           const feetShield = findFeetBlastShieldSpot(this, blastPos, anchorPos);
           const coverSpot = feetShield.spot;
-          if (feetShield.needed && !coverSpot && rawSelfDmg > 4.0) continue;
+          if (feetShield.needed && !coverSpot && rawSelfDmg > 6.5 && (this.bot.health - rawSelfDmg) <= minSafeHp) continue;
 
           const effectiveSelfDmg = coverSpot
             ? this.estimateBlastDamage(blastPos, botPos, this.bot.entity, ANCHOR_POWER, coverSpot.placePos)
             : rawSelfDmg;
 
-          if (targetDmg <= effectiveSelfDmg) continue;
+          const allowAggressiveTrade = this._isHoldingOffhandTotem() && (this._isInTotemPunishWindow() || targetDmg >= 7.5);
+          if (targetDmg < (allowAggressiveTrade ? effectiveSelfDmg * 0.85 : effectiveSelfDmg)) continue;
           if ((this.bot.health - effectiveSelfDmg) <= minSafeHp) continue;
 
           const score = targetDmg - effectiveSelfDmg * 1.35 - (needsPlace ? 0.5 : 0);
@@ -209,7 +210,7 @@ const anchorSkillMethods = {
       const followCrystal = this._findBestCrystalPlacement(target, this._getPredictedTargetFeet(target, 1));
       if (followCrystal) {
         this.activePlan = followCrystal;
-        this.stepDelayTicks = this.placeDelayTicks;
+        this.stepDelayTicks = 0;
         this._enterState(
           followCrystal.coverSpot
             ? 'CRYSTAL_COVER'
@@ -263,8 +264,9 @@ const anchorSkillMethods = {
       }
 
       const aimStatus = this.aimer.stepTowardsPoint(cover.aimPos, {
-        speedMultiplier: 2.0,
-        toleranceRad: 0.2
+        speedMultiplier: 3.0,
+        toleranceRad: 0.35,
+        force: true
       });
       const equipRes = this._ensureItemHeld(cover.blockRecord);
       if (!equipRes.found) {
@@ -288,7 +290,7 @@ const anchorSkillMethods = {
         }
       }
       plan.coverPlaced = true;
-      this.stepDelayTicks = this.placeDelayTicks;
+      this.stepDelayTicks = 0;
       this._enterState(nextState);
       return true;
     }
@@ -308,8 +310,9 @@ const anchorSkillMethods = {
       }
 
       const aimStatus = this.aimer.stepTowardsPoint(plan.anchorRef.aimPos, {
-        speedMultiplier: 2.0,
-        toleranceRad: 0.2
+        speedMultiplier: 3.0,
+        toleranceRad: 0.35,
+        force: true
       });
       const equipRes = this._ensureItemHeld(anchorItem);
       if (this.stepDelayTicks > 0 || equipRes.swappedThisTick || !equipRes.held || !aimStatus.aligned) {
@@ -331,45 +334,25 @@ const anchorSkillMethods = {
         Promise.resolve(this.bot.placeBlock(refBlock, plan.anchorRef.face)).catch(() => {});
       }
 
-      this.stepDelayTicks = this.placeDelayTicks;
+      this.stepDelayTicks = 0;
       this._enterState('ANCHOR_CHARGE');
       return true;
     }
 
-    // Step 2: Single-Charge Efficiency — Charge Respawn Anchor with exactly 1 Glowstone block
+    // Step 2: Single-Charge Efficiency — Charge Respawn Anchor with 1 Glowstone & immediately advance to slot swap!
     if (this.state === 'ANCHOR_CHARGE') {
       const anchorBlock = this.bot.blockAt(plan.anchorPos);
       if (!anchorBlock || anchorBlock.name !== 'respawn_anchor') {
-        if (this.stateTicks < 10) return true;
+        if (this.stateTicks < 5) return true;
         this._resetOffensiveState(true);
         return false;
       }
 
       if (this._getAnchorCharges(anchorBlock) >= 1) {
         plan.chargeInFlight = false;
-        this.stepDelayTicks = this.placeDelayTicks;
+        this.stepDelayTicks = 0;
         this._enterState('ANCHOR_SWITCH_SLOT');
         return true;
-      }
-
-      if (plan.chargeInFlight) {
-        return true;
-      }
-
-      if (plan.chargeAttempted) {
-        plan.chargeWaitTicks = (plan.chargeWaitTicks || 0) + 1;
-        if (plan.chargeWaitTicks < 3) {
-          return true;
-        }
-        if ((plan.chargeRetries || 0) < 1) {
-          plan.chargeRetries = (plan.chargeRetries || 0) + 1;
-          plan.chargeAttempted = false;
-          plan.chargeWaitTicks = 0;
-        } else {
-          this._markFailedAnchor(plan.anchorPos, 5000);
-          this._resetOffensiveState(true);
-          return false;
-        }
       }
 
       const glowstoneItem = this._findItem('glowstone');
@@ -385,35 +368,24 @@ const anchorSkillMethods = {
       }
       const faceAim = plan.anchorPos.offset(0.5 + face.x * 0.5, 0.5 + face.y * 0.5, 0.5 + face.z * 0.5);
       const aimStatus = this.aimer.stepTowardsPoint(faceAim, {
-        speedMultiplier: 2.0,
-        toleranceRad: 0.2
+        speedMultiplier: 3.0,
+        toleranceRad: 0.35,
+        force: true
       });
       const equipRes = this._ensureItemHeld(glowstoneItem);
       if (this.stepDelayTicks > 0 || equipRes.swappedThisTick || !equipRes.held || !aimStatus.aligned) {
         return true;
       }
 
-      plan.chargeInFlight = true;
-      plan.chargeWaitTicks = 0;
+      plan.chargeAttempted = true;
       if (typeof this.bot.activateBlock === 'function') {
-        Promise.resolve(this.bot.activateBlock(anchorBlock, face))
-          .catch(() => {})
-          .finally(() => {
-            plan.chargeInFlight = false;
-            plan.chargeAttempted = true;
-          });
-      } else {
-        plan.chargeInFlight = false;
-        plan.chargeAttempted = true;
+        Promise.resolve(this.bot.activateBlock(anchorBlock, face)).catch(() => {});
       }
 
-      const updatedBlock = this.bot.blockAt(plan.anchorPos);
-      if (updatedBlock && updatedBlock.name === 'respawn_anchor' && this._getAnchorCharges(updatedBlock) >= 1) {
-        plan.chargeInFlight = false;
-        plan.chargeAttempted = true;
-        this.stepDelayTicks = this.placeDelayTicks;
-        this._enterState('ANCHOR_SWITCH_SLOT');
-      }
+      // HT1 zero-stall pipeline: immediately advance to ANCHOR_SWITCH_SLOT on next tick!
+      // While our non-glowstone slot settles for 1 tick, the server processes the glowstone charge.
+      this.stepDelayTicks = 0;
+      this._enterState('ANCHOR_SWITCH_SLOT');
       return true;
     }
 
@@ -425,7 +397,7 @@ const anchorSkillMethods = {
         return false;
       }
       const faceAim = plan.anchorPos.offset(0.5 + face.x * 0.5, 0.5 + face.y * 0.5, 0.5 + face.z * 0.5);
-      this.aimer.stepTowardsPoint(faceAim, { speedMultiplier: 1.5, toleranceRad: 0.18 });
+      this.aimer.stepTowardsPoint(faceAim, { speedMultiplier: 3.0, toleranceRad: 0.35, force: true });
       if (this.stepDelayTicks > 0) return true;
 
       const heldName = this.bot.heldItem ? this.bot.heldItem.name : '';
@@ -438,7 +410,9 @@ const anchorSkillMethods = {
         if (typeof this.bot.setQuickBarSlot === 'function') {
           this.bot.setQuickBarSlot(safeSlot);
         }
-        this.stepDelayTicks = Math.max(1, this.placeDelayTicks);
+        this.stepDelayTicks = 1; // Strict 1-tick anti-cheat settle after hotbar swap
+      } else {
+        this.stepDelayTicks = 0;
       }
 
       this._enterState('ANCHOR_DETONATE');
@@ -450,7 +424,6 @@ const anchorSkillMethods = {
       const anchorBlock = this.bot.blockAt(plan.anchorPos);
       if (!anchorBlock || anchorBlock.name !== 'respawn_anchor') {
         if (plan.detonateAttempted || plan.detonateInFlight) {
-          // Real server confirmed detonation on next tick -> chain straight into Crystal follow-up!
           return this._tryChainCrystalAfterAnchor(target);
         }
         this._resetOffensiveState(true);
@@ -463,7 +436,16 @@ const anchorSkillMethods = {
 
       if (plan.detonateAttempted) {
         plan.detonateWaitTicks = (plan.detonateWaitTicks || 0) + 1;
-        if (plan.detonateWaitTicks < 3) {
+        if (plan.detonateWaitTicks < 2) {
+          return true;
+        }
+        // If anchor still has 0 charges (charge packet missed), retry charging once cleanly
+        if (this._getAnchorCharges(anchorBlock) === 0 && (plan.chargeRetries || 0) < 1) {
+          plan.chargeRetries = (plan.chargeRetries || 0) + 1;
+          plan.detonateAttempted = false;
+          plan.detonateWaitTicks = 0;
+          this.stepDelayTicks = 0;
+          this._enterState('ANCHOR_CHARGE');
           return true;
         }
         if ((plan.detonateRetries || 0) < 1) {
@@ -482,7 +464,7 @@ const anchorSkillMethods = {
         const safeSlot = this._findNonGlowstoneHotbarSlot();
         if (safeSlot >= 0 && typeof this.bot.setQuickBarSlot === 'function') {
           this.bot.setQuickBarSlot(safeSlot);
-          this.stepDelayTicks = Math.max(1, this.placeDelayTicks);
+          this.stepDelayTicks = 1;
           return true;
         }
         this._resetOffensiveState(true);
@@ -496,8 +478,9 @@ const anchorSkillMethods = {
       }
       const faceAim = plan.anchorPos.offset(0.5 + face.x * 0.5, 0.5 + face.y * 0.5, 0.5 + face.z * 0.5);
       const aimStatus = this.aimer.stepTowardsPoint(faceAim, {
-        speedMultiplier: 2.0,
-        toleranceRad: 0.22
+        speedMultiplier: 3.0,
+        toleranceRad: 0.35,
+        force: true
       });
 
       if (this.stepDelayTicks > 0 || !aimStatus.aligned) {
