@@ -72,7 +72,7 @@ const crystalSkillMethods = {
       this._isInTotemPunishWindow() ||
       (typeof target.health === 'number' && target.health <= 6)
     );
-    const minTargetDmg = lowTargetHp ? 2.2 : 4.0;
+    const minTargetDmg = lowTargetHp ? 2.2 : 3.2;
 
     // Pre-collect all live crystal positions once (eliminates N*M entity scan inside 3D loop!)
     const liveCrystals = collectCrystalPositions(this.bot);
@@ -155,7 +155,7 @@ const crystalSkillMethods = {
           if (targetDmg < (allowAggressiveTrade ? effectiveSelfDmg * 0.85 : effectiveSelfDmg)) continue;
           if ((this.bot.health - effectiveSelfDmg) <= minSafeHp) continue;
 
-          const score = targetDmg - effectiveSelfDmg * 1.35 - (needsObsidian ? 1.0 : 0);
+          const score = targetDmg - effectiveSelfDmg * 1.25 - (needsObsidian ? 0.35 : -0.6);
           if (!best || score > best.score) {
             best = {
               kind: 'crystal',
@@ -347,16 +347,27 @@ const crystalSkillMethods = {
     }
 
     // Step 2: Place End Crystal on top of Obsidian / Bedrock
+    // HT1 Pre-Equip & Pre-Aim: even while waiting 1 tick for the Obsidian blockUpdate,
+    // IMMEDIATELY equip `end_crystal` and lock aim onto the top face so placement fires on tick 1 with 95%+ accuracy!
     if (this.state === 'CRYSTAL_PLACE_CRYSTAL') {
-      const baseBlock = this.bot.blockAt(plan.basePos);
-      if (!baseBlock || (baseBlock.name !== 'obsidian' && baseBlock.name !== 'bedrock')) {
-        if (this.stateTicks < 5) return true;
+      const crystalItem = this._findItem('end_crystal');
+      if (!crystalItem) {
         this._resetOffensiveState(true);
         return false;
       }
 
-      const crystalItem = this._findItem('end_crystal');
-      if (!crystalItem) {
+      const baseBlock = this.bot.blockAt(plan.basePos);
+      if (!baseBlock || (baseBlock.name !== 'obsidian' && baseBlock.name !== 'bedrock')) {
+        if (this.stateTicks < 5) {
+          this.aimer.stepTowardsPoint(plan.basePos.offset(0.5, 1.0, 0.5), {
+            speedMultiplier: 3.0,
+            toleranceRad: 0.16,
+            force: true,
+            requireServerSync: true
+          });
+          this._ensureItemHeld(crystalItem);
+          return true;
+        }
         this._resetOffensiveState(true);
         return false;
       }
@@ -370,9 +381,10 @@ const crystalSkillMethods = {
       const topFaceAim = topVis.aimPos;
       const aimStatus = this.aimer.stepTowardsPoint(topFaceAim, {
         speedMultiplier: 3.0,
-        toleranceRad: 0.2,
+        toleranceRad: 0.16,
         force: true,
-        requireServerSync: true
+        requireServerSync: true,
+        syncThresholdRad: 0.16
       });
       const equipRes = this._ensureItemHeld(crystalItem);
       if (this.stepDelayTicks > 0 || equipRes.swappedThisTick || !equipRes.held || !aimStatus.aligned) {

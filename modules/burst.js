@@ -323,34 +323,24 @@ class BurstModule {
       }
     }
 
-    // Priority #3: Close-Quarters Respawn Anchor Combo (Overworld / The End only, <= 3.6b)
-    // Blast Shield -> Anchor -> 1x Glowstone -> Mandatory Non-Glowstone Swap -> Detonate -> Crystal Chain
+    // Priority #3 & #4: Competitive Head-to-Head Scoring between End Crystal (6.0 power, 2-tick multi-pop)
+    // and Respawn Anchor (5.0 power, close-quarters burst) so the bot actively uses BOTH Obsidian+Crystals
+    // AND Anchors instead of letting Anchors starve out Crystals!
     const anchorRange = this.burstCfg.anchorMaxRange !== undefined ? this.burstCfg.anchorMaxRange : 4.6;
+    const crystalRange = this.burstCfg.crystalMaxRange !== undefined ? this.burstCfg.crystalMaxRange : 6.0;
+    const targetSurrounded = this.burstCfg.surroundPressureEnabled !== false && isTargetInSurround(this.bot, target);
+
     let bestAnchor = null;
     if (this._canUseRespawnAnchor() && targetDist <= anchorRange) {
       bestAnchor = this._findBestAnchorPlacement(target, predictedFeet);
     }
 
-    if (bestAnchor) {
-      this.activePlan = bestAnchor;
-      this.stepDelayTicks = 0;
-      this._enterState(
-        bestAnchor.coverSpot
-          ? 'ANCHOR_COVER'
-          : (bestAnchor.needsPlace ? 'ANCHOR_PLACE' : (bestAnchor.alreadyCharged ? 'ANCHOR_SWITCH_SLOT' : 'ANCHOR_CHARGE'))
-      );
-      return this._tickAnchorState(target);
-    }
-
-    // Priority #4: End Crystal PvP (<= 4.5b) — Hit-Crystal (<= 3.2b), Surround Head-Height Pressure, & Place-and-Pop
     let bestCrystal = null;
     let hitCrystalPlan = null;
-    const targetSurrounded = this.burstCfg.surroundPressureEnabled !== false && isTargetInSurround(this.bot, target);
-
     if (
       this.burstCfg.crystalEnabled !== false &&
       this._findItem('end_crystal') &&
-      targetDist <= (this.burstCfg.crystalMaxRange || 6.0)
+      targetDist <= crystalRange
     ) {
       if (targetSurrounded) {
         bestCrystal = planSurroundPressurePlacement(this, target, predictedFeet);
@@ -361,6 +351,32 @@ class BurstModule {
       if ((!bestCrystal || bestCrystal.needsObsidian) && !targetSurrounded) {
         hitCrystalPlan = this._planHitCrystalIfReady(target);
       }
+    }
+
+    // Choose the higher-value explosive:
+    // - Prefer Crystal whenever an Obsidian/Bedrock base is already ready, OR Crystal score beats/matches Anchor,
+    //   OR opponent is outside point-blank Anchor range (> 3.2b), OR we just used an Anchor (alternate Anchor <-> Crystal!).
+    const recentAnchor = (Date.now() - (this.lastAnchorTime || 0)) < 750;
+    const recentCrystal = (Date.now() - (this.lastCrystalTime || 0)) < 450;
+    const preferCrystal = Boolean(
+      bestCrystal && (
+        !bestAnchor ||
+        !bestCrystal.needsObsidian ||
+        recentAnchor ||
+        targetDist > 3.2 ||
+        (bestCrystal.score + 1.2 >= bestAnchor.score && !recentCrystal)
+      )
+    );
+
+    if (bestAnchor && !preferCrystal) {
+      this.activePlan = bestAnchor;
+      this.stepDelayTicks = 0;
+      this._enterState(
+        bestAnchor.coverSpot
+          ? 'ANCHOR_COVER'
+          : (bestAnchor.needsPlace ? 'ANCHOR_PLACE' : (bestAnchor.alreadyCharged ? 'ANCHOR_SWITCH_SLOT' : 'ANCHOR_CHARGE'))
+      );
+      return this._tickAnchorState(target);
     }
 
     // Surround "City" Mining when opponent is boxed and head-height crystals deal low damage

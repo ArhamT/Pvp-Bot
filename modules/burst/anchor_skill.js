@@ -341,11 +341,22 @@ const anchorSkillMethods = {
       return true;
     }
 
-    // Step 2: Single-Charge Efficiency — Charge Respawn Anchor with 1 Glowstone & immediately advance to slot swap!
+    // Step 2: Single-Charge Efficiency — Pre-equip Glowstone & lock aim while waiting for blockUpdate,
+    // then charge Respawn Anchor with 1 Glowstone & immediately advance to slot swap!
     if (this.state === 'ANCHOR_CHARGE') {
+      const glowstoneItem = this._findItem('glowstone');
       const anchorBlock = this.bot.blockAt(plan.anchorPos);
       if (!anchorBlock || anchorBlock.name !== 'respawn_anchor') {
-        if (this.stateTicks < 5) return true;
+        if (this.stateTicks < 5) {
+          this.aimer.stepTowardsPoint(plan.anchorPos.offset(0.5, 0.5, 0.5), {
+            speedMultiplier: 3.0,
+            toleranceRad: 0.16,
+            force: true,
+            requireServerSync: true
+          });
+          if (glowstoneItem) this._ensureItemHeld(glowstoneItem);
+          return true;
+        }
         this._resetOffensiveState(true);
         return false;
       }
@@ -357,7 +368,6 @@ const anchorSkillMethods = {
         return true;
       }
 
-      const glowstoneItem = this._findItem('glowstone');
       if (!glowstoneItem) {
         this._resetOffensiveState(true);
         return false;
@@ -372,9 +382,10 @@ const anchorSkillMethods = {
       const faceAim = faceInfo.aimPos || plan.anchorPos.offset(0.5 + face.x * 0.5, 0.5 + face.y * 0.5, 0.5 + face.z * 0.5);
       const aimStatus = this.aimer.stepTowardsPoint(faceAim, {
         speedMultiplier: 3.0,
-        toleranceRad: 0.18,
+        toleranceRad: 0.16,
         force: true,
-        requireServerSync: true
+        requireServerSync: true,
+        syncThresholdRad: 0.16
       });
       const equipRes = this._ensureItemHeld(glowstoneItem);
       if (this.stepDelayTicks > 0 || equipRes.swappedThisTick || !equipRes.held || !aimStatus.aligned) {
