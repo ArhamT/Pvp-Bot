@@ -287,6 +287,11 @@
     "lavaCooldownMs": 7500,
     "maxSafeDropBlocks": 3
   },
+  "blockTactics": {
+    "enabled": true,
+    "minHealth": 10,
+    "cooldownMs": 2400
+  },
   "looting": {
     "enabled": true,
     "radius": 12.0,

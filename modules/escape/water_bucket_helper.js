@@ -18,6 +18,7 @@ class WaterBucketController {
     this.kind = null; // 'cobweb' | 'fire' | 'lava'
     this.targetPos = null;
     this.ticks = 0;
+    this.elapsedTicks = 0;
     this.placeTicks = 0;
     this.lastPlacedAt = { cobweb: 0, fire: 0, lava: 0 };
     this.failedUntil = { cobweb: 0, fire: 0, lava: 0 };
@@ -33,6 +34,7 @@ class WaterBucketController {
     this.kind = null;
     this.targetPos = null;
     this.ticks = 0;
+    this.elapsedTicks = 0;
     this.placeTicks = 0;
   }
 
@@ -73,14 +75,29 @@ class WaterBucketController {
 
     if (this.state === 'PICKUP_WAIT' && this.kind === kind) {
       this.ticks--;
+      this.elapsedTicks = (this.elapsedTicks || 0) + 1;
       const stillNeeded = typeof options.checkStillNeeded === 'function' ? options.checkStillNeeded() : false;
       const emptyBucket = findInventoryItem(this.bot, 'bucket');
       const waterSrc = this.findNearestWater(this.targetPos || this.bot.entity.position, 3);
 
-      // Give server >= 1 tick for water to break cobweb/extinguish fire before scooping back
-      if (this.ticks <= Math.max(1, pickupTicks - 1) && emptyBucket && waterSrc && (!stillNeeded || this.ticks <= 2)) {
+      // For cobwebs, water needs 4–9 ticks (200–450ms) to flow & wash the web away!
+      // Scoop immediately once the cobweb/fire is gone (`!stillNeeded && elapsedTicks >= 2`),
+      // OR only force-scoop while `stillNeeded` after `minHoldWhileNeeded` ticks (10 ticks for cobweb).
+      const minFlowTicks = options.minFlowTicks !== undefined ? options.minFlowTicks : (kind === 'cobweb' ? 2 : 1);
+      const minHoldWhileNeeded = options.minHoldWhileNeeded !== undefined
+        ? options.minHoldWhileNeeded
+        : (kind === 'cobweb' ? 10 : Math.max(2, pickupTicks - 2));
+      const readyToScoop = (!stillNeeded && this.elapsedTicks >= minFlowTicks) ||
+        (stillNeeded && this.elapsedTicks >= minHoldWhileNeeded);
+
+      if (readyToScoop && emptyBucket && waterSrc) {
         const aim = this.aimer
-          ? this.aimer.stepTowardsPoint(waterSrc.offset(0.5, 0.35, 0.5), { speedMultiplier: 2.0, toleranceRad: 0.28 })
+          ? this.aimer.stepTowardsPoint(waterSrc.offset(0.5, 0.35, 0.5), {
+              speedMultiplier: 2.6,
+              toleranceRad: 0.22,
+              force: true,
+              requireServerSync: true
+            })
           : { aligned: true };
         const eq = ensureItemHeld(this.bot, emptyBucket);
         if (!eq.swapped && eq.held && aim.aligned) {
@@ -174,6 +191,7 @@ class WaterBucketController {
     this.lastPlacedAt[kind] = now;
     this.state = 'PICKUP_WAIT';
     this.ticks = pickupTicks;
+    this.elapsedTicks = 0;
     this.placeTicks = 0;
     return true;
   }

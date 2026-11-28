@@ -151,20 +151,38 @@ class LiquidDenyModule {
     const maxRange = this.cfg.maxRange !== undefined ? this.cfg.maxRange : 4.5;
     const preferEmptyBucket = this.cfg.preferEmptyBucket !== false;
     const emptyBucket = preferEmptyBucket ? this._findItem(['bucket']) : null;
+    const hasDenyBlock = Boolean(this._findItem(SOLID_DENY_BLOCKS));
 
-    // Active water/lava pickup scan when carrying an empty bucket (handles missed blockUpdates / pre-existing water)
-    if (!this.activeThreat && emptyBucket && (now - this.lastOwnBucketHeldAt) >= 450 && (now - this.lastScanAt) >= 150) {
+    // Active water/lava denial scan when carrying an empty bucket OR solid deny blocks in combat
+    // (catches opponent lava/water sources even if a blockUpdate event fired during a swap/cooldown)
+    if (
+      !this.activeThreat &&
+      (emptyBucket || (hasDenyBlock && target && target.isValid)) &&
+      (now - this.lastOwnBucketHeldAt) >= 450 &&
+      (now - this.lastScanAt) >= 150
+    ) {
       this.lastScanAt = now;
-      const nearbySource = this._findNearestLiquidSource(Math.min(maxRange, 4.3), now);
+      const scanRange = emptyBucket ? Math.min(maxRange, 4.3) : Math.min(maxRange, 3.8);
+      const nearbySource = this._findNearestLiquidSource(scanRange, now);
       if (nearbySource) {
-        this.activeThreat = {
-          pos: nearbySource.pos,
-          key: nearbySource.key,
-          liquid: nearbySource.liquid,
-          detectedAt: now,
-          scoopAttempts: 0,
-          fromScan: true
-        };
+        const isLava = String(nearbySource.liquid || '').includes('lava');
+        const nearEnemy = Boolean(
+          target &&
+          target.position &&
+          nearbySource.pos.offset(0.5, 0.5, 0.5).distanceTo(target.position) <= 4.0
+        );
+        const nearBot = nearbySource.pos.offset(0.5, 0.5, 0.5).distanceTo(this.bot.entity.position) <= 3.2;
+        if (emptyBucket || isLava || (nearBot && nearEnemy)) {
+          this.activeThreat = {
+            pos: nearbySource.pos,
+            key: nearbySource.key,
+            liquid: nearbySource.liquid,
+            detectedAt: now,
+            scoopAttempts: 0,
+            fromScan: true,
+            allowBlockDeny: Boolean(isLava || (nearBot && nearEnemy))
+          };
+        }
       }
     }
 
@@ -195,15 +213,15 @@ class LiquidDenyModule {
       return false;
     }
 
-    // Priority 1: Empty bucket -> scoop the water/lava source cleanly (only with clear LOS!)
+    // Priority 1: Empty bucket -> scoop the water/lava source cleanly (with server-synced rotation + clear LOS!)
     if (emptyBucket && hasClearRaySegment(this.bot, eyePos, center)) {
       const aimTarget = this.activeThreat.scoopAttempts > 0 ? pos.offset(0.5, 0.25, 0.5) : center;
-      if (this.aimer) {
-        this.aimer.stepTowardsPoint(aimTarget, { force: true });
-      }
+      const aimStatus = this.aimer
+        ? this.aimer.stepTowardsPoint(aimTarget, { force: true, requireServerSync: true })
+        : { aligned: true };
       const eq = this._ensureItemHeld(emptyBucket);
-      if (eq.swapped || !eq.held) {
-        return true; // Wait 1 tick after hotbar swap before activating bucket
+      if (eq.swapped || !eq.held || !aimStatus.aligned) {
+        return true; // Wait 1 tick for slot settle / server rotation sync before scooping
       }
       if (typeof this.bot.activateItem === 'function') {
         this.bot.activateItem(false);
@@ -219,8 +237,8 @@ class LiquidDenyModule {
       return true;
     }
 
-    // Proximity-scanned sources are only for empty-bucket refilling, never unsolicited block placement
-    if (this.activeThreat.fromScan) {
+    // Only allow scanned sources to trigger block denial for combat lava or immediate close-range water
+    if (this.activeThreat.fromScan && !this.activeThreat.allowBlockDeny) {
       this.activeThreat = null;
       return false;
     }
@@ -245,13 +263,13 @@ class LiquidDenyModule {
       0.5 + ref.faceVec.y * 0.5,
       0.5 + ref.faceVec.z * 0.5
     );
-    if (this.aimer) {
-      this.aimer.stepTowardsPoint(faceCenter, { force: true });
-    }
+    const aimStatus = this.aimer
+      ? this.aimer.stepTowardsPoint(faceCenter, { force: true, requireServerSync: true })
+      : { aligned: true };
 
     const eq = this._ensureItemHeld(blockSel);
-    if (eq.swapped || !eq.held) {
-      return true; // Wait 1 tick after slot swap before placing block
+    if (eq.swapped || !eq.held || !aimStatus.aligned) {
+      return true; // Wait 1 tick for slot settle / server rotation sync before placing block
     }
 
     if (typeof this.bot.setControlState === 'function') {

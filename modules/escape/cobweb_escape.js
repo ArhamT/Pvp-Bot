@@ -202,14 +202,16 @@ const cobwebEscapeMethods = {
       }
     }
 
-    // Continue active cobweb water place/pickup
+    // Continue active cobweb water place/pickup (give water up to 14 ticks / 700ms to flow & break cobweb!)
     if (this.waterCtrl.isActive('cobweb')) {
       this._applyCobwebWalkOut(exitInfo, false);
       const busy = this.waterCtrl.tick({
         kind: 'cobweb',
         targetPos: (targetWeb && targetWeb.position) || this.waterCtrl.targetPos,
         aimPoint: ((targetWeb && targetWeb.position) || this.waterCtrl.targetPos || this.bot.entity.position).offset(0.5, -0.02, 0.5),
-        pickupTicks: 5,
+        pickupTicks: 14,
+        minFlowTicks: 2,
+        minHoldWhileNeeded: 10,
         checkStillNeeded: () => Boolean(this.findOverlappingCobweb())
       });
       if (!busy) {
@@ -224,7 +226,7 @@ const cobwebEscapeMethods = {
       return false;
     }
 
-    // Tier 1: Water Bucket flush onto cobweb floor (fastest & cleanest — breaks web in 1 tick!)
+    // Tier 1: Water Bucket flush onto cobweb floor (lets water flow & break web before scooping back!)
     if (this.waterCtrl.canStart('cobweb', 500, now)) {
       if (this.miner && this.miner.digging) this.miner.cancel();
       this._applyCobwebWalkOut(exitInfo, false);
@@ -233,7 +235,9 @@ const cobwebEscapeMethods = {
         kind: 'cobweb',
         targetPos: pos,
         aimPoint: pos.offset(0.5, -0.02, 0.5),
-        pickupTicks: 5,
+        pickupTicks: 14,
+        minFlowTicks: 2,
+        minHoldWhileNeeded: 10,
         checkStillNeeded: () => Boolean(this.findOverlappingCobweb())
       });
     }

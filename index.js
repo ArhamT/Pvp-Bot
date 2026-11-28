@@ -20,6 +20,7 @@ const { ShulkerBuffSkill } = require('./modules/shulker_buff');
 const { AerialModule } = require('./modules/aerial');
 const { EscapeModule } = require('./modules/escape');
 const { LiquidDenyModule } = require('./modules/liquid_deny');
+const { BlockTacticsModule } = require('./modules/block_tactics');
 const { RedWoolZoneModule } = require('./modules/red_wool_zone');
 const { packetSanitizerMethods } = require('./modules/controller/packet_sanitizer');
 const { arenaDetectorMethods, stripColorCodes } = require('./modules/controller/arena_detector');
@@ -294,6 +295,7 @@ class PvPBotController {
         this.escape = new EscapeModule(bot, this.config, this.aimer);
         this.miner = new BlockMiner(bot, this.aimer);
         this.liquidDeny = new LiquidDenyModule(bot, this.config, this.aimer);
+        this.blockTactics = new BlockTacticsModule(bot, this.config, this.aimer, this.prediction, this.survival);
         this.redWoolZone = new RedWoolZoneModule(bot, this.config, this.aimer);
 
         if (bot.inventory && typeof bot.inventory.on === 'function') {
@@ -476,6 +478,7 @@ class PvPBotController {
       if (this.escape) this.escape.dispose();
       if (this.miner) this.miner.cancel(true);
       if (this.liquidDeny) this.liquidDeny.dispose();
+      if (this.blockTactics) this.blockTactics.dispose();
       if (this.redWoolZone) this.redWoolZone.dispose();
       if (this.prediction) this.prediction.clear();
       this.bot = null;
@@ -502,6 +505,7 @@ class PvPBotController {
     if (this.escape) this.escape.cancel();
     if (this.miner) this.miner.cancel(false);
     if (this.liquidDeny) this.liquidDeny.cancel();
+    if (this.blockTactics) this.blockTactics.cancel();
     if (this.redWoolZone) this.redWoolZone.cancel();
     if (nextState === STATES.IDLE && this.prediction) {
       this.prediction.clear();
@@ -999,6 +1003,12 @@ class PvPBotController {
       this.ranged.tryEnderPearl(target, 'chase') || this.ranged.tryCloseUtility(target);
     }
     if (this.ranged.tick(target)) {
+      if (this.combat) this.combat.resetTransientState();
+      return;
+    }
+
+    // 4b. Competitive Block Tactics (Sprint Cut-Off Trap, Anti-Bow Cover Wall, Step-Up High-Ground)
+    if (this.blockTactics && this.blockTactics.tick(target)) {
       if (this.combat) this.combat.resetTransientState();
       return;
     }
