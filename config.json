@@ -102,6 +102,7 @@
     "hitSelectDelayMinTicks": 1,
     "hitSelectDelayMaxTicks": 2,
     "enableBreachSwap": true,
+    "enableAxeAttributeSwap": true,
     "sameTickAttributeSwap": true,
     "durabilityDrainMode": false,
     "breachSwapDelayMs": 50,

@@ -261,6 +261,81 @@ function getItemDurabilityInfo(item, fallbackMax = 0) {
   };
 }
 
+const MELEE_WEAPON_BASE = Object.freeze({
+  netherite_sword: { damage: 8, speed: 1.6, isSword: true },
+  diamond_sword: { damage: 7, speed: 1.6, isSword: true },
+  iron_sword: { damage: 6, speed: 1.6, isSword: true },
+  stone_sword: { damage: 5, speed: 1.6, isSword: true },
+  golden_sword: { damage: 4, speed: 1.6, isSword: true },
+  wooden_sword: { damage: 4, speed: 1.6, isSword: true },
+  netherite_axe: { damage: 10, speed: 1.0, isAxe: true },
+  diamond_axe: { damage: 9, speed: 1.0, isAxe: true },
+  iron_axe: { damage: 9, speed: 0.9, isAxe: true },
+  stone_axe: { damage: 9, speed: 0.8, isAxe: true },
+  golden_axe: { damage: 7, speed: 1.0, isAxe: true },
+  wooden_axe: { damage: 7, speed: 0.8, isAxe: true },
+  trident: { damage: 9, speed: 1.1 },
+  mace: { damage: 6, speed: 0.6 },
+  netherite_spear: { damage: 7, speed: 1.3 },
+  diamond_spear: { damage: 6, speed: 1.3 },
+  iron_spear: { damage: 5, speed: 1.3 },
+  stone_spear: { damage: 4, speed: 1.3 },
+  golden_spear: { damage: 3, speed: 1.3 },
+  wooden_spear: { damage: 3, speed: 1.3 }
+});
+
+/**
+ * Computes Java 1.9+ hit damage, attack speed, DPS, and combat primary weapon score
+ * (including Sharpness / Fire Aspect / Knockback) so e.g. a Diamond Axe cleanly beats an Iron Sword.
+ */
+function getMeleeWeaponMetrics(item) {
+  if (!item || !item.name) return null;
+  const spec = MELEE_WEAPON_BASE[item.name];
+  if (!spec) return null;
+
+  const ench = parseItemEnchantments(item);
+  const sharpnessBonus = ench.sharpness > 0 ? (0.5 * ench.sharpness + 0.5) : 0;
+  const hitDamage = spec.damage + sharpnessBonus;
+  const dps = hitDamage * spec.speed;
+  const primaryScore =
+    hitDamage * 1.05 +
+    dps * 0.90 +
+    (spec.isSword ? 1.0 : 0) +
+    (ench.fire_aspect > 0 ? 0.8 : 0) +
+    (ench.knockback > 0 ? 0.25 : 0);
+
+  return {
+    name: item.name,
+    damage: spec.damage,
+    speed: spec.speed,
+    hitDamage,
+    dps,
+    primaryScore,
+    isSword: Boolean(spec.isSword),
+    isAxe: Boolean(spec.isAxe)
+  };
+}
+
+/**
+ * Finds the highest-scoring melee weapon from an iterable of `{ item, ... }` entries or raw items.
+ */
+function pickBestMeleeWeapon(candidates) {
+  let bestEntry = null;
+  let bestMetrics = null;
+  if (!candidates) return null;
+
+  for (const entry of candidates) {
+    const item = entry && entry.item ? entry.item : entry;
+    const m = getMeleeWeaponMetrics(item);
+    if (!m) continue;
+    if (!bestMetrics || m.primaryScore > bestMetrics.primaryScore) {
+      bestMetrics = m;
+      bestEntry = entry;
+    }
+  }
+  return bestEntry ? { entry: bestEntry, metrics: bestMetrics } : null;
+}
+
 /**
  * Computes vanilla explosion EPF for a single armor piece:
  * Protection = 1 * level, Blast Protection = 2 * level.
@@ -273,10 +348,13 @@ function getArmorBlastEPF(item) {
 
 module.exports = {
   TRACKED_ENCHANTS,
+  MELEE_WEAPON_BASE,
   unwrapNbt,
   normalizeEnchantName,
   parseItemEnchantments,
   getEnchantmentLevel,
   getItemDurabilityInfo,
+  getMeleeWeaponMetrics,
+  pickBestMeleeWeapon,
   getArmorBlastEPF
 };

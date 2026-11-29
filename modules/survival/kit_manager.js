@@ -282,7 +282,8 @@ const kitManagerMethods = {
     //    so we don't eat a slow 1.6s Golden Apple while taking 3-4 free hits!
     const allowGapple = this.canEatGoldenApple();
     const gapple = allowGapple ? this.findGoldenApple() : null;
-    const hungerFood = this.bot.food <= 14 ? this.findBestHungerFood() : null;
+    const hungerThreshold = Math.min(17, this.survCfg.hungerThreshold || 17);
+    const hungerFood = this.bot.food <= hungerThreshold ? this.findBestHungerFood() : null;
     const chosenFood = gapple || hungerFood;
     const drinkHeal = this.findDrinkableHealPotion();
     const hasCover = target && target.isValid && this._hasCoverBetween(target);
@@ -401,7 +402,7 @@ const kitManagerMethods = {
     }
 
     // Hunger refill: eat steak / golden carrots FIRST — never burn Golden Apples just for hunger!
-    const hungerFood = this.bot.food <= Math.min(14, this.survCfg.hungerThreshold || 16)
+    const hungerFood = this.bot.food <= Math.min(17, this.survCfg.hungerThreshold || 17)
       ? this.findBestHungerFood()
       : null;
     if (hungerFood) {

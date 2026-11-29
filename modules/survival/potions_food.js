@@ -5,6 +5,7 @@ const {
   SWORD_PRIORITY,
   AXE_PRIORITY
 } = require('../constants');
+const { getMeleeWeaponMetrics } = require('../enchant_utils');
 const {
   GAPPLE_PRIORITY,
   HEAL_FOOD_PRIORITY,
@@ -579,23 +580,52 @@ const potionsFoodMethods = {
   },
 
   /**
-   * Immediately swaps back to the best hotbar melee weapon (Sword -> Axe) after finishing a heal/pot
-   * so zero combat ticks are wasted holding an empty glass bottle or golden apple.
+   * Immediately swaps back to the best hotbar melee weapon after finishing a heal/pot/eat:
+   * - If Axe attribute swapping is enabled and an Axe hits harder than a hotbar Sword, returns to Sword (fast 1.6 charge).
+   * - Otherwise picks the highest combat-scored weapon (e.g., Diamond Axe over Iron Sword).
    */
   _restoreHotbarWeapon() {
     if (!this.bot || !this.bot.inventory || typeof this.bot.setQuickBarSlot !== 'function') return;
     const hotbarStart = this.bot.inventory.hotbarStart || HOTBAR_START;
     const slots = this.bot.inventory.slots || [];
-    for (const name of [...SWORD_PRIORITY, ...AXE_PRIORITY]) {
-      for (let i = 0; i < 9; i++) {
-        const item = slots[hotbarStart + i];
-        if (item && item.name === name) {
-          if (this.bot.quickBarSlot !== i) {
-            this.bot.setQuickBarSlot(i);
-          }
-          return;
-        }
+
+    let bestSwordIdx = -1;
+    let bestSwordM = null;
+    let bestAxeIdx = -1;
+    let bestAxeM = null;
+    let bestOverallIdx = -1;
+    let bestOverallM = null;
+
+    for (let i = 0; i < 9; i++) {
+      const item = slots[hotbarStart + i];
+      const m = getMeleeWeaponMetrics(item);
+      if (!m) continue;
+      if (!bestOverallM || m.primaryScore > bestOverallM.primaryScore) {
+        bestOverallM = m;
+        bestOverallIdx = i;
       }
+      if (m.isSword && (!bestSwordM || m.primaryScore > bestSwordM.primaryScore)) {
+        bestSwordM = m;
+        bestSwordIdx = i;
+      }
+      if (m.isAxe && (!bestAxeM || m.primaryScore > bestAxeM.primaryScore)) {
+        bestAxeM = m;
+        bestAxeIdx = i;
+      }
+    }
+
+    const combatCfg = (this.config && this.config.combat) || {};
+    const useSwordAxeAttrSwap =
+      combatCfg.sameTickAttributeSwap !== false &&
+      combatCfg.enableAxeAttributeSwap !== false &&
+      !combatCfg.durabilityDrainMode &&
+      bestSwordIdx >= 0 &&
+      bestAxeIdx >= 0 &&
+      bestAxeM.hitDamage > bestSwordM.hitDamage;
+
+    const targetIdx = useSwordAxeAttrSwap ? bestSwordIdx : bestOverallIdx;
+    if (targetIdx >= 0 && this.bot.quickBarSlot !== targetIdx) {
+      this.bot.setQuickBarSlot(targetIdx);
     }
   },
 
@@ -667,7 +697,10 @@ const potionsFoodMethods = {
         this.isDrinkingPotion = false;
         if (!criticalAbort) return false;
       } else {
-        if (this.isNethPotKit() && typeof this._strafeKiteWhileEating === 'function') {
+        const useInlineStrafe =
+          typeof this._strafeKiteWhileEating === 'function' &&
+          (this.isNethPotKit() || !this.hasCombatHealing());
+        if (useInlineStrafe) {
           this._strafeKiteWhileEating(target);
         } else {
           this._moveAwayWalk(target);
@@ -802,6 +835,27 @@ const potionsFoodMethods = {
           this._startEatingFood(hungerFood);
           if (typeof this._strafeKiteWhileEating === 'function') {
             this._strafeKiteWhileEating(target);
+          }
+          return true;
+        }
+      }
+    }
+
+    // 4c. No-Specific-Healing Kit Hunger / Natural-Regen Maintenance (fight to the death, eat food safely if available):
+    //     When carrying no potions or golden apples, never run away blindly — only eat regular food inline
+    //     while strafe-kiting when hunger broke sprint (<=6 at >=2.8b) or safe spacing allows saturation regen!
+    if (!inNethPot && !this.hasCombatHealing() && !isGlidingAirborne && !this.isConsuming && !this.equipBusy) {
+      const hungerFood = this.findBestHungerFood();
+      if (hungerFood) {
+        const needSprintHunger = this.bot.food <= 6 && dist >= 2.8;
+        const needRegenFood = this.bot.health < 18 && this.bot.food < 19 && dist >= 4.2;
+        const safeHungerTopOff = this.bot.food <= 14 && dist >= 3.8;
+        if (needSprintHunger || needRegenFood || safeHungerTopOff) {
+          this._startEatingFood(hungerFood);
+          if (typeof this._strafeKiteWhileEating === 'function') {
+            this._strafeKiteWhileEating(target);
+          } else {
+            this._moveAwayWalk(target);
           }
           return true;
         }

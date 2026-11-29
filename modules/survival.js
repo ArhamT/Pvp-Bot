@@ -294,7 +294,8 @@ class SurvivalModule {
    */
   needsRetreat() {
     if (!this.bot.entity) return false;
-    if (!this.hasHealingSupplies()) return false;
+    // Never retreat / run away on low HP in kits with NO dedicated healing supplies (fight to the death / kill!)
+    if (!this.hasCombatHealing()) return false;
 
     // HT1 NethPot rule: NEVER run backwards / enter RETREATING in a NethPot fight!
     // (Splash potting AND post-pot Golden Apple eating both happen inline while strafe-kiting in ENGAGING.)
@@ -322,18 +323,19 @@ class SurvivalModule {
   }
 
   /**
-   * Returns true when bot needs a brief Golden Apple / food heal (no instant splash pots available).
-   * In NethPot kits, returns false so ALL potting, Absorption gappling, and out-of-pots gappling
-   * run inline inside ENGAGING without ever turning away into RETREATING/HEALING!
+   * Returns true when bot needs a brief Golden Apple / potion heal (no instant splash pots available).
+   * In NethPot kits OR no-healing kits (food-only / gear-only), returns false so ALL potting,
+   * gappling, and regular hunger-food eating run inline inside ENGAGING without retreating!
    */
   needsHealing() {
     if (!this.bot.entity) return false;
     if (this.isNethPotKit()) return false;
+    if (!this.hasCombatHealing()) return false;
 
     const criticalHp = this.survCfg.criticalHealthThreshold !== undefined ? this.survCfg.criticalHealthThreshold : 6;
     const gappleCd = this.survCfg.gappleCooldownMs !== undefined ? this.survCfg.gappleCooldownMs : 5500;
 
-    // Need normal saturation food if hunger is critically low (prefer steak/golden carrot, NOT gapple spam!)
+    // Need normal saturation food if hunger is low while carrying combat healing
     const lowFood = this.bot.food <= Math.min(12, this.survCfg.hungerThreshold || 16);
     if (lowFood && Boolean(this.findBestHungerFood())) {
       return true;
@@ -351,7 +353,7 @@ class SurvivalModule {
 
     const healHp = this.survCfg.healHealthThreshold !== undefined ? this.survCfg.healHealthThreshold : 10;
     const lowHealth = this.bot.health <= healHp;
-    return lowHealth && Boolean(this.findDrinkableHealPotion() || this.canEatGoldenApple() || this.findBestHungerFood());
+    return lowHealth && Boolean(this.findDrinkableHealPotion() || this.canEatGoldenApple());
   }
 
   /**
@@ -359,6 +361,7 @@ class SurvivalModule {
    */
   isRecovered() {
     if (!this.bot.entity) return true;
+    if (!this.hasCombatHealing()) return true;
     const safeHp = this.survCfg.safeHealthThreshold || 16;
     const gappleCd = this.survCfg.gappleCooldownMs !== undefined ? this.survCfg.gappleCooldownMs : 5500;
 
@@ -375,8 +378,15 @@ class SurvivalModule {
     return healthOk && foodOk;
   }
 
+  /**
+   * Returns true ONLY if dedicated HP-healing supplies exist (Splash Health Pots, Drinkable Heal Pots, or Golden Apples).
+   */
+  hasCombatHealing() {
+    return Boolean(this.findHealingPotion() || this.findDrinkableHealPotion() || this.findGoldenApple());
+  }
+
   hasHealingSupplies() {
-    return Boolean(this.findHealingPotion() || this.findDrinkableHealPotion() || this.findBestHealFood());
+    return this.hasCombatHealing();
   }
 
   stopConsumption() {

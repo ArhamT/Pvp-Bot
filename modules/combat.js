@@ -12,6 +12,7 @@ const {
   findOverlappingBlock,
   inspectColumnStep
 } = require('./constants');
+const { getMeleeWeaponMetrics, pickBestMeleeWeapon } = require('./enchant_utils');
 const { executeAttributeSwapAttack, isMaceDuelContext } = require('./mace_elytra');
 const { hasClearRaySegment } = require('./placement_los');
 
@@ -80,6 +81,8 @@ class CombatModule {
     this.maceSlot = -1;
     this.swordSlot = -1;
     this.axeSlot = -1;
+    this.swordMetrics = null;
+    this.axeMetrics = null;
 
     // Sequential 3-tick Ground Breach Swap state machine
     // IDLE -> (Tick N: swap to breachMaceSlot) SWAPPED_TO_MACE
@@ -354,6 +357,8 @@ class CombatModule {
     this.maceSlot = -1;
     this.swordSlot = -1;
     this.axeSlot = -1;
+    this.swordMetrics = null;
+    this.axeMetrics = null;
     this.spearSlot = -1;
 
     if (!this.bot || !this.bot.inventory) {
@@ -383,24 +388,25 @@ class CombatModule {
       }
     }
 
-    let bestSwordRank = Infinity;
-    let bestAxeRank = Infinity;
+    let bestSwordScore = -Infinity;
+    let bestAxeScore = -Infinity;
     let enchantedMaceFallback = -1;
 
     for (const { item, hotbarIndex } of hotbarEntries) {
       if (!item || !item.name) continue;
       const name = item.name;
+      const metrics = getMeleeWeaponMetrics(item);
 
-      const swordRank = SWORD_PRIORITY.indexOf(name);
-      if (swordRank !== -1 && swordRank < bestSwordRank) {
-        bestSwordRank = swordRank;
+      if (metrics && metrics.isSword && metrics.primaryScore > bestSwordScore) {
+        bestSwordScore = metrics.primaryScore;
         this.swordSlot = hotbarIndex;
+        this.swordMetrics = metrics;
       }
 
-      const axeRank = AXE_PRIORITY.indexOf(name);
-      if (axeRank !== -1 && axeRank < bestAxeRank) {
-        bestAxeRank = axeRank;
+      if (metrics && metrics.isAxe && metrics.primaryScore > bestAxeScore) {
+        bestAxeScore = metrics.primaryScore;
         this.axeSlot = hotbarIndex;
+        this.axeMetrics = metrics;
       }
 
       if (this._isSpearItem(item) && this.spearSlot === -1) {
@@ -1173,18 +1179,72 @@ class CombatModule {
   }
 
   /**
-   * Handles sequential Ground Breach Swap-back, shield-break Axe swaps, and Sword weapon selection.
+   * Returns true when holding a fast Sword (1.6 speed) and attribute-swapping into a harder-hitting Axe
+   * on the attack tick deals strictly higher damage per hit than the Sword.
+   */
+  _canUseAxeAttributeSwap() {
+    return Boolean(
+      this.combatCfg.sameTickAttributeSwap !== false &&
+      this.combatCfg.enableAxeAttributeSwap !== false &&
+      !this.combatCfg.durabilityDrainMode &&
+      this.swordSlot >= 0 &&
+      this.axeSlot >= 0 &&
+      this.swordSlot !== this.axeSlot &&
+      this.swordMetrics &&
+      this.axeMetrics &&
+      this.axeMetrics.hitDamage > this.swordMetrics.hitDamage
+    );
+  }
+
+  /**
+   * Picks the best non-shield-break idle melee weapon:
+   * - If Sword->Axe attribute swapping is active, keeps the fast Sword equipped for 1.6-speed cooldown charging.
+   * - Otherwise compares all Swords & Axes by damage + DPS + enchants (so Diamond Axe beats Iron Sword).
+   */
+  _equipBestPrimaryMeleeWeapon() {
+    if (this._canUseAxeAttributeSwap() && this._selectHotbarSlot(this.swordSlot)) {
+      return true;
+    }
+
+    const hotbarStart = (this.bot.inventory && this.bot.inventory.hotbarStart) || 36;
+    const hotbarCandidates = [];
+    for (let i = 0; i < 9; i++) {
+      const item = this._getInventorySlotItem(hotbarStart + i);
+      if (item && (SWORD_PRIORITY.includes(item.name) || AXE_PRIORITY.includes(item.name))) {
+        hotbarCandidates.push({ item, hotbarIndex: i });
+      }
+    }
+    const bestHotbar = pickBestMeleeWeapon(hotbarCandidates);
+    if (bestHotbar && bestHotbar.entry && this._selectHotbarSlot(bestHotbar.entry.hotbarIndex)) {
+      return true;
+    }
+
+    if (this.bot.inventory && typeof this.bot.inventory.items === 'function') {
+      const invCandidates = this.bot.inventory.items()
+        .filter((i) => i && (SWORD_PRIORITY.includes(i.name) || AXE_PRIORITY.includes(i.name)))
+        .map((item) => ({
+          item,
+          hotbarIndex: (item.slot >= hotbarStart && item.slot < hotbarStart + 9) ? (item.slot - hotbarStart) : -1
+        }));
+      const bestInv = pickBestMeleeWeapon(invCandidates);
+      if (bestInv && bestInv.entry) {
+        return this._equipFast(bestInv.entry);
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Handles sequential Ground Breach / Sword-Axe swap-back, shield-break Axe swaps, and best weapon selection.
    */
   _updateWeaponForTarget(target) {
-    // Tick N+2 of Ground Breach Swap: swap cleanly back to Sword on the tick after attacking
+    // Tick N+2 of Ground Breach / Sword-Axe Attribute Swap: swap cleanly back to primary weapon next tick
     if (this.breachSwapState === 'SWAP_BACK_PENDING') {
       this.breachSwapState = 'IDLE';
       this.breachSwapTicksRemaining = 0;
-      if (this.swordSlot >= 0 && this._selectHotbarSlot(this.swordSlot)) {
+      if (this._equipBestPrimaryMeleeWeapon()) {
         return;
       }
-      const bestSword = this._findBestWeaponItem(SWORD_PRIORITY);
-      if (bestSword) this._equipFast(bestSword);
       return;
     }
 
@@ -1199,15 +1259,13 @@ class CombatModule {
       }
     }
 
-    // Immediate next-tick swap back to Sword after landing an axe shield-break
+    // Immediate next-tick swap back after landing an axe shield-break
     if (this.swapBackToSwordNextTick) {
       this.swapBackToSwordNextTick = false;
       this.shieldBreakActive = false;
-      if (this.swordSlot >= 0 && this._selectHotbarSlot(this.swordSlot)) {
+      if (this._equipBestPrimaryMeleeWeapon()) {
         return;
       }
-      const bestSword = this._findBestWeaponItem(SWORD_PRIORITY);
-      if (bestSword) this._equipFast(bestSword);
       return;
     }
 
@@ -1226,33 +1284,22 @@ class CombatModule {
     }
 
     // Default weapon selection:
-    // - Use Spear in extended mid-range (3.05..spearReach) OR when no sword exists
-    // - Otherwise use best hotbar Sword (falling back to Axe / Mace)
+    // - Use Spear in extended mid-range (3.05..spearReach) OR when neither Sword nor Axe exists
+    // - Otherwise equip best Sword/Axe (or Sword if Sword->Axe attribute swapping is active)
     this.shieldBreakActive = false;
     const reachDist = this.getReachDistance(target);
     const spearReach = this.combatCfg.spearReach || 4.2;
 
     if (
       this.spearSlot >= 0 &&
-      ((reachDist > (this.combatCfg.reach || 3.0) && reachDist <= spearReach) || this.swordSlot === -1)
+      ((reachDist > (this.combatCfg.reach || 3.0) && reachDist <= spearReach) || (this.swordSlot === -1 && this.axeSlot === -1))
     ) {
       if (this._selectHotbarSlot(this.spearSlot)) {
         return;
       }
     }
 
-    if (this.swordSlot >= 0) {
-      const hotbarStart = (this.bot.inventory && this.bot.inventory.hotbarStart) || 36;
-      const slotItem = this._getInventorySlotItem(hotbarStart + this.swordSlot);
-      if (slotItem && SWORD_PRIORITY.includes(slotItem.name)) {
-        this._selectHotbarSlot(this.swordSlot);
-        return;
-      }
-    }
-    const preferred = this._findBestWeaponItem(SWORD_PRIORITY) || this._findBestWeaponItem(AXE_PRIORITY);
-    if (preferred) {
-      this._equipFast(preferred);
-    }
+    this._equipBestPrimaryMeleeWeapon();
   }
 
   /**
@@ -1787,6 +1834,27 @@ class CombatModule {
 
     // Prevent hitting through solid walls (exact 3D DDA raycast)
     if (!this._hasMeleeLineOfSight(target)) {
+      return;
+    }
+
+    // --- Path C3: Sword -> Axe Attribute Swap (charge fast at 1.6 Sword speed, deal full heavy Axe hit!) ---
+    if (
+      this._canUseAxeAttributeSwap() &&
+      this.breachSwapState === 'IDLE' &&
+      this.bot.quickBarSlot === this.swordSlot
+    ) {
+      executeAttributeSwapAttack(
+        this.bot,
+        target,
+        { hotbarIndex: this.swordSlot },
+        { hotbarIndex: this.axeSlot },
+        { durabilityDrainMode: false }
+      );
+      this.lastSwingTime = now;
+      this.cooldownResetTime = now;
+      this.critInProgress = false;
+      this.bot.setControlState('jump', false);
+      this.breachSwapState = 'SWAP_BACK_PENDING';
       return;
     }
 
