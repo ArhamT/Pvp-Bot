@@ -898,12 +898,14 @@ class CombatModule {
     const sideYaw = this.bot.entity.yaw - (dir * Math.PI) / 2;
     const pos = this.bot.entity.position;
 
-    // Immediate shoulder check (0.52b): prevents strafing into a thin 1-block wall, barrier, or pillar!
+    // Immediate shoulder check (0.48b & 0.78b): prevents strafing sideways into a 1-high or 2-high block edge!
     if (typeof this.bot.blockAt === 'function') {
-      const nearX = pos.x - Math.sin(sideYaw) * 0.52;
-      const nearZ = pos.z - Math.cos(sideYaw) * 0.52;
-      const nearCol = inspectColumnStep(this.bot, nearX, pos.y, nearZ);
-      if (nearCol.blocked || nearCol.hasHazard) return false;
+      for (const sd of [0.48, 0.78]) {
+        const nearX = pos.x - Math.sin(sideYaw) * sd;
+        const nearZ = pos.z - Math.cos(sideYaw) * sd;
+        const nearCol = inspectColumnStep(this.bot, nearX, pos.y, nearZ);
+        if (nearCol.blocked || nearCol.needsJump || nearCol.hasHazard) return false;
+      }
     }
 
     if (this.hazardChecker && typeof this.hazardChecker.isDirectionSafe === 'function') {
@@ -1281,24 +1283,30 @@ class CombatModule {
     let centerBlocked2High = false;
     let leftBlocked2High = false;
     let rightBlocked2High = false;
+    let leftEdgeSnag = false;
+    let rightEdgeSnag = false;
     let overheadCobweb = false;
     let overheadSolid = false;
 
     const lanes = [
       { side: 0, lateral: 0 },
-      { side: -1, lateral: -0.34 },
-      { side: 1, lateral: 0.34 }
+      { side: -1, lateral: -0.35 },
+      { side: 1, lateral: 0.35 }
     ];
 
     for (const lane of lanes) {
-      // 1.25b forward lookahead triggers crisp early ledge-jumps before clipping the block face while sprinting
-      for (const dist of [0.42, 0.85, 1.25]) {
+      // 0.22b catches block corners ALREADY hooked on the hitbox edge; 1.25b triggers early sprint-jumps
+      for (const dist of [0.22, 0.45, 0.85, 1.25]) {
         const sx = pos.x + fx * dist + rx * lane.lateral;
         const sz = pos.z + fz * dist + rz * lane.lateral;
         const col = inspectColumnStep(this.bot, sx, pos.y, sz);
 
         if (col.needsJump) {
           needLedgeJump = true;
+          if (dist <= 0.50) {
+            if (lane.side < 0) leftEdgeSnag = true;
+            if (lane.side > 0) rightEdgeSnag = true;
+          }
         } else if (col.blocked && dist <= 0.90) {
           if (lane.side === 0) centerBlocked2High = true;
           if (lane.side < 0) leftBlocked2High = true;
@@ -1307,11 +1315,11 @@ class CombatModule {
       }
     }
 
-    // Direct lateral side-wall / barrier check at ±0.52b so touching the side of a wall/barrier pushes off cleanly!
-    const sideLeftCol = inspectColumnStep(this.bot, pos.x - rx * 0.52, pos.y, pos.z - rz * 0.52);
-    const sideRightCol = inspectColumnStep(this.bot, pos.x + rx * 0.52, pos.y, pos.z + rz * 0.52);
-    const sideLeftWall = Boolean(sideLeftCol.blocked);
-    const sideRightWall = Boolean(sideRightCol.blocked);
+    // Direct lateral side-wall / block-side check at ±0.48b (catches BOTH 2-high walls AND 1-high block sides!)
+    const sideLeftCol = inspectColumnStep(this.bot, pos.x - rx * 0.48, pos.y, pos.z - rz * 0.48);
+    const sideRightCol = inspectColumnStep(this.bot, pos.x + rx * 0.48, pos.y, pos.z + rz * 0.48);
+    const sideLeftWall = Boolean(sideLeftCol.blocked || sideLeftCol.needsJump);
+    const sideRightWall = Boolean(sideRightCol.blocked || sideRightCol.needsJump);
 
     // Detect 3-block-high cobweb or solid low ceiling directly above the bot's footprint
     const aboveY = Math.floor(pos.y) + 2;
@@ -1363,6 +1371,8 @@ class CombatModule {
       centerBlocked2High,
       leftBlocked2High,
       rightBlocked2High,
+      leftEdgeSnag,
+      rightEdgeSnag,
       sideLeftWall,
       sideRightWall,
       overheadCobweb,
@@ -1407,7 +1417,7 @@ class CombatModule {
     );
     const canSprint = facingTarget && this.bot.food > 6;
 
-    // 3-ray shoulder, lateral side-wall/barrier, gap/trench, & ledge check
+    // 3-ray shoulder, lateral side-wall/barrier, block-corner snag, gap/trench, & ledge check
     const yaw = this.bot.entity.yaw;
     const {
       needLedgeJump,
@@ -1415,21 +1425,25 @@ class CombatModule {
       centerBlocked2High,
       leftBlocked2High,
       rightBlocked2High,
+      leftEdgeSnag,
+      rightEdgeSnag,
       sideLeftWall,
       sideRightWall,
       overheadCobweb,
       overheadSolid
     } = this._inspectForwardAndShoulders(yaw);
 
-    // Slide cleanly away from a side wall/barrier, 2-high corner, or flat wall (with hysteresis to prevent stutter)
+    // Slide cleanly away from a side wall/barrier, 1-high/2-high block corner snag, or flat wall
     let edgeSlideDir = 0;
     const wallDirectlyAhead = centerBlocked2High || (leftBlocked2High && rightBlocked2High);
-    if ((leftBlocked2High || sideLeftWall) && !(rightBlocked2High || sideRightWall)) {
+    const leftObstructed = leftBlocked2High || sideLeftWall || leftEdgeSnag;
+    const rightObstructed = rightBlocked2High || sideRightWall || rightEdgeSnag;
+    if (leftObstructed && !rightObstructed) {
       this.strafeDirection = 1;
       this._edgeSlideDir = 1;
       this._edgeSlideHoldTicks = 6;
       edgeSlideDir = 1;
-    } else if ((rightBlocked2High || sideRightWall) && !(leftBlocked2High || sideLeftWall)) {
+    } else if (rightObstructed && !leftObstructed) {
       this.strafeDirection = -1;
       this._edgeSlideDir = -1;
       this._edgeSlideHoldTicks = 6;
@@ -1455,14 +1469,16 @@ class CombatModule {
 
     const allowJump = (!overheadCobweb && !overheadSolid) || inWater;
     const shouldClimbOrSwim = inWater || (allowJump && onGround && (needLedgeJump || needGapJump));
+    const touchingWall = Boolean(this.bot.entity.isCollidedHorizontally);
+    // Corner-snag peel-off: if horizontally hooked on a 2-high corner/side, release forward briefly so strafing unhooks immediately!
+    const hookedOnSideCorner = touchingWall && edgeSlideDir !== 0 && !needLedgeJump && (leftBlocked2High || rightBlocked2High || sideLeftWall || sideRightWall);
 
-    if (wallDirectlyAhead && !needLedgeJump) {
-      // Facing/touching a 2-high wall or barrier: detach cleanly (never stutter forward/back in place!)
-      const touchingWall = Boolean(this.bot.entity.isCollidedHorizontally);
+    if ((wallDirectlyAhead && !needLedgeJump) || hookedOnSideCorner) {
+      // Facing/touching a wall or hooked on a block corner: detach cleanly (never grind into the side!)
       this.bot.setControlState('forward', false);
-      this.bot.setControlState('back', touchingWall && this._isBackpedalSafe());
+      this.bot.setControlState('back', touchingWall && wallDirectlyAhead && this._isBackpedalSafe());
       this.bot.setControlState('sprint', false);
-      this.bot.setControlState('jump', inWater);
+      this.bot.setControlState('jump', inWater || (allowJump && onGround && needLedgeJump));
     } else if (reachDist > chaseDist || needGapJump) {
       // > 3.2 blocks or clearing a 1-2 block gap/trench: Sprint-jump cleanly toward target
       this.bot.setControlState('forward', true);

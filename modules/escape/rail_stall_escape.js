@@ -390,17 +390,45 @@ const railStallEscapeMethods = {
         return false;
       }
       if (this.detourYaw !== null && this.aimer) {
-        this.aimer.stepTowardsAngles(this.detourYaw, 0.0, { speedMultiplier: 1.6 });
+        this.aimer.stepTowardsAngles(this.detourYaw, 0.0, { speedMultiplier: 1.8 });
       }
+      // If still horizontally colliding during detour (scraping a block side!), re-route away from the block immediately!
+      if (this.bot.entity && this.bot.entity.isCollidedHorizontally) {
+        this._detourCollideTicks = (this._detourCollideTicks || 0) + 1;
+        if (this._detourCollideTicks >= 2 && this.bot.entity.position) {
+          this._detourCollideTicks = 0;
+          const p = this.bot.entity.position;
+          const fx = -Math.sin(this.detourYaw || this.bot.entity.yaw);
+          const fz = -Math.cos(this.detourYaw || this.bot.entity.yaw);
+          const avoidHere = new Vec3(p.x + fx * 0.6, p.y, p.z + fz * 0.6);
+          const preferPos = target && target.isValid && target.position ? target.position : null;
+          const reroute = this._findBestEscapeYaw(avoidHere, true, preferPos);
+          if (reroute && !reroute.hasLava) {
+            this.detourYaw = reroute.yaw;
+            this._detourNeedsJump = Boolean(reroute.needsJump);
+          } else {
+            this.detourYaw = (this.detourYaw || this.bot.entity.yaw) + (Math.PI / 2);
+          }
+        }
+      } else {
+        this._detourCollideTicks = 0;
+      }
+
       // Live per-tick ledge/gap check along detourYaw so jumps fire right at the block edge
       let liveJump = Boolean(this._detourNeedsJump);
       if (this.detourYaw !== null && this.bot.entity && this.bot.entity.position) {
         const p = this.bot.entity.position;
         const fx = -Math.sin(this.detourYaw);
         const fz = -Math.cos(this.detourYaw);
-        const ahead = inspectColumnStep(this.bot, p.x + fx * 0.95, p.y, p.z + fz * 0.95);
+        const aheadNear = inspectColumnStep(this.bot, p.x + fx * 0.55, p.y, p.z + fz * 0.55);
+        const ahead = inspectColumnStep(this.bot, p.x + fx * 1.05, p.y, p.z + fz * 1.05);
         const far = inspectColumnStep(this.bot, p.x + fx * 2.1, p.y, p.z + fz * 2.1);
-        liveJump = Boolean(ahead.needsJump || (!ahead.hasFloor && !ahead.blocked && far.hasFloor));
+        liveJump = Boolean(
+          aheadNear.needsJump ||
+          ahead.needsJump ||
+          (!ahead.hasFloor && !ahead.blocked && far.hasFloor) ||
+          (this.bot.entity.isCollidedHorizontally && !aheadNear.blocked)
+        );
       }
       if (typeof this.bot.setControlState === 'function') {
         this.bot.setControlState('sneak', false);
@@ -416,6 +444,7 @@ const railStallEscapeMethods = {
 
     if (!context || !context.canTrackStall) {
       this.stallTicks = 0;
+      this._posHistory = [];
       this.lastCheckPos = this.bot.entity.position.clone();
       return false;
     }
@@ -424,30 +453,49 @@ const railStallEscapeMethods = {
     const movingIntent = Boolean(ctrl.forward || ctrl.back || ctrl.left || ctrl.right);
     if (!movingIntent) {
       this.stallTicks = 0;
+      this._posHistory = [];
       this.lastCheckPos = this.bot.entity.position.clone();
       return false;
     }
 
     const pos = this.bot.entity.position;
+    if (!Array.isArray(this._posHistory)) this._posHistory = [];
+    this._posHistory.push({ x: pos.x, z: pos.z });
+    if (this._posHistory.length > 6) this._posHistory.shift();
+
+    let netWindowStalled = false;
+    if (this._posHistory.length >= 6) {
+      const oldest = this._posHistory[0];
+      const ndx = pos.x - oldest.x;
+      const ndz = pos.z - oldest.z;
+      if (Math.sqrt(ndx * ndx + ndz * ndz) < 0.34) {
+        netWindowStalled = true;
+      }
+    }
+
     if (this.lastCheckPos) {
       const dx = pos.x - this.lastCheckPos.x;
       const dz = pos.z - this.lastCheckPos.z;
       const moved = Math.sqrt(dx * dx + dz * dz);
-      // Catch both hard stalls (<0.06b/t) AND wall/barrier side-grinding (isCollidedHorizontally + <0.09b/t)
-      if (moved < 0.06 || (this.bot.entity.isCollidedHorizontally && moved < 0.09)) {
+      // Fast-detect block-side snags: colliding horizontally with low speed adds 2x stall weight!
+      if (this.bot.entity.isCollidedHorizontally && moved < 0.11) {
+        this.stallTicks += 2;
+      } else if (moved < 0.06) {
         this.stallTicks += 1;
-      } else {
-        this.stallTicks = 0;
+      } else if (!netWindowStalled) {
+        this.stallTicks = Math.max(0, this.stallTicks - 1);
       }
     }
     this.lastCheckPos = pos.clone();
 
-    const threshold = Math.min(6, this.escapeCfg.stallTicksThreshold || 6);
-    if (this.stallTicks < threshold || (now - this.lastStallRecoveryAt) < 650) {
+    const threshold = Math.min(5, this.escapeCfg.stallTicksThreshold || 5);
+    if ((!netWindowStalled && this.stallTicks < threshold) || (now - this.lastStallRecoveryAt) < 450) {
       return false;
     }
 
     this.stallTicks = 0;
+    this._posHistory = [];
+    this._detourCollideTicks = 0;
     this.lastStallRecoveryAt = now;
 
     // Compute wall/barrier contact centroid so _findBestEscapeYaw pushes AWAY from any touched wall or barrier!
