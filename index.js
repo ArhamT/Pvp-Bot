@@ -272,7 +272,9 @@ class PvPBotController {
       const movements = new Movements(bot);
       movements.canDig = false;
       movements.allow1by1towers = false;
-      movements.allowParkour = false;
+      movements.allowParkour = true;
+      movements.canOpenDoors = true;
+      movements.maxDropDown = 4;
       movements.allowSprinting = true;
       bot.pathfinder.setMovements(movements);
 

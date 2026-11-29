@@ -4,6 +4,7 @@ const { Vec3 } = require('vec3');
 const { COVER_BLOCK_PRIORITY, isAirLike, inspectColumnStep } = require('../constants');
 const { findInventoryItem, findItemByPredicate, ensureItemHeld } = require('../inventory_utils');
 const { canSeeBlockFace, findVisiblePlacementRef } = require('../placement_los');
+const { sendInstantBlockPlace } = require('../burst/shared');
 
 const ESCAPE_BLOCK_PRIORITY = COVER_BLOCK_PRIORITY;
 
@@ -141,7 +142,7 @@ const blockEscapeMethods = {
     }
 
     const aim = this.aimer
-      ? this.aimer.stepTowardsAngles(this.bot.entity.yaw, -Math.PI / 2, { speedMultiplier: 2.2, toleranceRad: 0.25 })
+      ? this.aimer.stepTowardsAngles(this.bot.entity.yaw, -Math.PI / 2, { force: true, requireServerSync: true })
       : { aligned: true };
     const eq = ensureItemHeld(this.bot, blockRec);
     if (typeof this.bot.setControlState === 'function') {
@@ -174,7 +175,8 @@ const blockEscapeMethods = {
       isAirLike(this.bot.blockAt(targetAirPos)) &&
       canSeeBlockFace(this.bot, belowPos, new Vec3(0, 1, 0), { aimer: this.aimer, maxReach: 4.5 })
     ) {
-      Promise.resolve(this.bot.placeBlock(refBlock, new Vec3(0, 1, 0))).catch(() => {});
+      const aimPos = belowPos.offset(0.5, 1.0, 0.5);
+      sendInstantBlockPlace(this.bot, refBlock, new Vec3(0, 1, 0), aimPos);
       if (this.blockEscapePlan && this.blockEscapePlan.kind === 'PILLAR_OUT') {
         this.blockEscapePlan.placedCount = (this.blockEscapePlan.placedCount || 0) + 1;
       }
@@ -420,10 +422,11 @@ const blockEscapeMethods = {
           canSeeBlockFace(this.bot, refBlock.position, plan.face, { aimer: this.aimer, maxReach: 4.5 })
         );
 
-        // If standing in the middle of the block, sneak-walk toward the ledge edge until the side face is visible!
+        // If standing in the middle of the block, pre-equip block & sneak-walk toward the ledge edge until face is visible!
         if (!faceVisible && refBlock && refBlock.boundingBox === 'block') {
+          ensureItemHeld(this.bot, blockRec);
           if (this.aimer && typeof plan.walkYaw === 'number') {
-            this.aimer.stepTowardsAngles(plan.walkYaw, 0.65, { speedMultiplier: 2.0 });
+            this.aimer.stepTowardsAngles(plan.walkYaw, 0.65, { speedMultiplier: 2.2 });
           }
           if (typeof this.bot.setControlState === 'function') {
             this.bot.setControlState('sneak', true);
@@ -438,7 +441,7 @@ const blockEscapeMethods = {
         }
 
         const aim = this.aimer
-          ? this.aimer.stepTowardsPoint(plan.aimPos, { speedMultiplier: 2.1, toleranceRad: 0.25 })
+          ? this.aimer.stepTowardsPoint(plan.aimPos, { force: true, requireServerSync: true })
           : { aligned: true };
         const eq = ensureItemHeld(this.bot, blockRec);
         if (typeof this.bot.setControlState === 'function') {
@@ -451,7 +454,7 @@ const blockEscapeMethods = {
         }
 
         if (faceVisible) {
-          Promise.resolve(this.bot.placeBlock(refBlock, plan.face)).catch(() => {});
+          sendInstantBlockPlace(this.bot, refBlock, plan.face, plan.aimPos);
           plan.placedCount = (plan.placedCount || 0) + 1;
           plan.steppingTicks = 5;
           return true;
@@ -468,7 +471,7 @@ const blockEscapeMethods = {
 
       // --- Anti-Combo Wall placement ---
       const aim = this.aimer
-        ? this.aimer.stepTowardsPoint(plan.aimPos, { speedMultiplier: 2.1, toleranceRad: 0.25 })
+        ? this.aimer.stepTowardsPoint(plan.aimPos, { force: true, requireServerSync: true })
         : { aligned: true };
       const eq = ensureItemHeld(this.bot, blockRec);
       if (typeof this.bot.setControlState === 'function') {
@@ -485,7 +488,7 @@ const blockEscapeMethods = {
         refBlock.boundingBox === 'block' &&
         canSeeBlockFace(this.bot, refBlock.position, plan.face, { aimer: this.aimer, maxReach: 4.5 })
       ) {
-        Promise.resolve(this.bot.placeBlock(refBlock, plan.face)).catch(() => {});
+        sendInstantBlockPlace(this.bot, refBlock, plan.face, plan.aimPos);
       }
       this.lastBlockEscapeAt = now;
       this.blockEscapePlan = null;

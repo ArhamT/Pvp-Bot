@@ -1277,26 +1277,29 @@ class CombatModule {
     const rz = -Math.sin(yaw);
 
     let needLedgeJump = false;
+    let needGapJump = false;
     let centerBlocked2High = false;
     let leftBlocked2High = false;
     let rightBlocked2High = false;
     let overheadCobweb = false;
+    let overheadSolid = false;
 
     const lanes = [
       { side: 0, lateral: 0 },
-      { side: -1, lateral: -0.29 },
-      { side: 1, lateral: 0.29 }
+      { side: -1, lateral: -0.34 },
+      { side: 1, lateral: 0.34 }
     ];
 
     for (const lane of lanes) {
-      for (const dist of [0.42, 0.85]) {
+      // 1.25b forward lookahead triggers crisp early ledge-jumps before clipping the block face while sprinting
+      for (const dist of [0.42, 0.85, 1.25]) {
         const sx = pos.x + fx * dist + rx * lane.lateral;
         const sz = pos.z + fz * dist + rz * lane.lateral;
         const col = inspectColumnStep(this.bot, sx, pos.y, sz);
 
         if (col.needsJump) {
           needLedgeJump = true;
-        } else if (col.blocked) {
+        } else if (col.blocked && dist <= 0.90) {
           if (lane.side === 0) centerBlocked2High = true;
           if (lane.side < 0) leftBlocked2High = true;
           if (lane.side > 0) rightBlocked2High = true;
@@ -1310,17 +1313,32 @@ class CombatModule {
     const sideLeftWall = Boolean(sideLeftCol.blocked);
     const sideRightWall = Boolean(sideRightCol.blocked);
 
-    // Detect 3-block-high cobweb directly above the bot's footprint so we don't jump into it repeatedly
+    // Detect 3-block-high cobweb or solid low ceiling directly above the bot's footprint
     const aboveY = Math.floor(pos.y) + 2;
     for (const ox of [0, -0.29, 0.29]) {
       for (const oz of [0, -0.29, 0.29]) {
         const above = this.bot.blockAt(new Vec3(Math.floor(pos.x + ox), aboveY, Math.floor(pos.z + oz)));
         if (above && above.name === 'cobweb') {
           overheadCobweb = true;
-          break;
+        } else if (above && above.boundingBox === 'block') {
+          overheadSolid = true;
         }
       }
-      if (overheadCobweb) break;
+      if (overheadCobweb && overheadSolid) break;
+    }
+
+    // 1-to-2 block gap / trench jump-over: immediate step ahead drops off, but solid landing exists 2.0-2.6b ahead
+    if (!centerBlocked2High && !overheadSolid && !overheadCobweb) {
+      const midCol = inspectColumnStep(this.bot, pos.x + fx * 0.85, pos.y, pos.z + fz * 0.85);
+      if (!midCol.hasFloor && !midCol.blocked && !midCol.hasHazard) {
+        for (const landDist of [2.0, 2.6]) {
+          const landCol = inspectColumnStep(this.bot, pos.x + fx * landDist, pos.y, pos.z + fz * landDist);
+          if (landCol.hasFloor && !landCol.blocked && !landCol.hasHazard) {
+            needGapJump = true;
+            break;
+          }
+        }
+      }
     }
 
     // Only jump on horizontal collision when NOT scraping a 2-high wall/barrier on front or side!
@@ -1339,7 +1357,17 @@ class CombatModule {
       }
     }
 
-    return { needLedgeJump, centerBlocked2High, leftBlocked2High, rightBlocked2High, sideLeftWall, sideRightWall, overheadCobweb };
+    return {
+      needLedgeJump,
+      needGapJump,
+      centerBlocked2High,
+      leftBlocked2High,
+      rightBlocked2High,
+      sideLeftWall,
+      sideRightWall,
+      overheadCobweb,
+      overheadSolid
+    };
   }
 
   _updateDynamicSpacingAndStrafe(reachDist, aimStatus, target = null) {
@@ -1379,16 +1407,18 @@ class CombatModule {
     );
     const canSprint = facingTarget && this.bot.food > 6;
 
-    // 3-ray shoulder, lateral side-wall/barrier, & ledge check
+    // 3-ray shoulder, lateral side-wall/barrier, gap/trench, & ledge check
     const yaw = this.bot.entity.yaw;
     const {
       needLedgeJump,
+      needGapJump,
       centerBlocked2High,
       leftBlocked2High,
       rightBlocked2High,
       sideLeftWall,
       sideRightWall,
-      overheadCobweb
+      overheadCobweb,
+      overheadSolid
     } = this._inspectForwardAndShoulders(yaw);
 
     // Slide cleanly away from a side wall/barrier, 2-high corner, or flat wall (with hysteresis to prevent stutter)
@@ -1423,8 +1453,8 @@ class CombatModule {
       edgeSlideDir = this._edgeSlideDir || 0;
     }
 
-    const allowJump = !overheadCobweb || inWater;
-    const shouldClimbOrSwim = inWater || (allowJump && onGround && needLedgeJump);
+    const allowJump = (!overheadCobweb && !overheadSolid) || inWater;
+    const shouldClimbOrSwim = inWater || (allowJump && onGround && (needLedgeJump || needGapJump));
 
     if (wallDirectlyAhead && !needLedgeJump) {
       // Facing/touching a 2-high wall or barrier: detach cleanly (never stutter forward/back in place!)
@@ -1433,12 +1463,12 @@ class CombatModule {
       this.bot.setControlState('back', touchingWall && this._isBackpedalSafe());
       this.bot.setControlState('sprint', false);
       this.bot.setControlState('jump', inWater);
-    } else if (reachDist > chaseDist) {
-      // > 3.2 blocks: Sprint-jump chase toward target (always swim up in water; suppress jump under 3-high cobweb)
+    } else if (reachDist > chaseDist || needGapJump) {
+      // > 3.2 blocks or clearing a 1-2 block gap/trench: Sprint-jump cleanly toward target
       this.bot.setControlState('forward', true);
       this.bot.setControlState('back', false);
       this.bot.setControlState('sprint', canSprint && !(inWater && needLedgeJump));
-      this.bot.setControlState('jump', inWater || (allowJump && onGround && (facingTarget || needLedgeJump)));
+      this.bot.setControlState('jump', inWater || (allowJump && onGround && (facingTarget || needLedgeJump || needGapJump)));
     } else if (reachDist > optimalMax || this.shieldBreakActive) {
       // 2.95–3.2 blocks (or rushing in for a sprint-hit shield break)
       this.bot.setControlState('forward', true);

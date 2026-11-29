@@ -4,6 +4,7 @@ const { Vec3 } = require('vec3');
 const { COVER_BLOCK_PRIORITY, isAirLike } = require('./constants');
 const { findInventoryItem, ensureItemHeld } = require('./inventory_utils');
 const { findVisiblePlacementRef, canSeeBlockFace } = require('./placement_los');
+const { sendInstantBlockPlace } = require('./burst/shared');
 
 /**
  * Competitive Combat Block Tactics (`modules/block_tactics.js`) for kits with building blocks
@@ -216,12 +217,7 @@ class BlockTacticsModule {
 
     this.pending = null;
     this.lastActionAt = now;
-    if (typeof this.bot.placeBlock === 'function') {
-      this.inFlight = true;
-      Promise.resolve(this.bot.placeBlock(vis.refBlock, vis.face))
-        .catch(() => {})
-        .finally(() => { this.inFlight = false; });
-    }
+    sendInstantBlockPlace(this.bot, vis.refBlock, vis.face, aimPos);
     return true;
   }
 }

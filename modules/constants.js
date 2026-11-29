@@ -424,6 +424,23 @@ const PARTIAL_NON_SUFFOCATING_PATTERN = /slab|stairs|trapdoor|carpet|snow|farmla
 function getBlockCollisionBounds(block) {
   if (!block || block.boundingBox !== 'block') return null;
   const by = block.position ? Math.floor(block.position.y) : 0;
+  const name = String(block.name || '');
+
+  let props = null;
+  if (typeof block.getProperties === 'function') {
+    try {
+      props = block.getProperties();
+    } catch (_) {
+      props = null;
+    }
+  }
+
+  // Open fence gates are completely passable; closed fence gates, fences, and walls are 1.5b tall (unjumpable).
+  if (name.includes('fence_gate')) {
+    if (props && (props.open === true || props.open === 'true')) return null;
+    return { minY: by, maxY: by + 1.5 };
+  }
+  const isTallBarrier = name.includes('fence') || name.endsWith('_wall');
 
   if (Array.isArray(block.shapes)) {
     if (block.shapes.length === 0) return null;
@@ -435,17 +452,8 @@ function getBlockCollisionBounds(block) {
       if (s[4] > maxY) maxY = s[4];
     }
     if (minY === Infinity || maxY === -Infinity) return null;
+    if (isTallBarrier && maxY < 1.5) maxY = 1.5;
     return { minY: by + minY, maxY: by + maxY };
-  }
-
-  const name = String(block.name || '');
-  let props = null;
-  if (typeof block.getProperties === 'function') {
-    try {
-      props = block.getProperties();
-    } catch (_) {
-      props = null;
-    }
   }
 
   if (name.includes('carpet')) return { minY: by, maxY: by + 0.0625 };
@@ -545,7 +553,7 @@ function inspectColumnStep(bot, x, y, z) {
   let bestStepTop = null;
   let supportTop = null;
 
-  for (let dy = -1; dy <= 2; dy++) {
+  for (let dy = -1; dy <= 3; dy++) {
     const b = bot.blockAt(new Vec3(bx, by + dy, bz));
     if (!b) continue;
     if (dy >= -1 && dy <= 1 && HAZARD_BLOCKS.has(b.name)) {

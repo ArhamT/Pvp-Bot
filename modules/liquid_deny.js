@@ -4,6 +4,7 @@ const { Vec3 } = require('vec3');
 const { posKey, isLiquidSource, COVER_BLOCK_PRIORITY } = require('./constants');
 const { findInventoryItem, ensureItemHeld, findNearestLiquidSource } = require('./inventory_utils');
 const { canSeeBlockFace, findVisiblePlacementRef, hasClearRaySegment } = require('./placement_los');
+const { sendInstantBlockPlace } = require('./burst/shared');
 
 const SOLID_DENY_BLOCKS = COVER_BLOCK_PRIORITY;
 
@@ -277,19 +278,13 @@ class LiquidDenyModule {
     }
 
     if (
-      typeof this.bot.placeBlock === 'function' &&
       canSeeBlockFace(this.bot, ref.refBlock.position, ref.faceVec, { aimer: this.aimer, maxReach: maxRange })
     ) {
-      this.inFlight = true;
       const doneKey = this.activeThreat.key;
       this.handledSources.set(doneKey, now + 2500);
       this.lastActionAt = now;
       this.activeThreat = null;
-      Promise.resolve(this.bot.placeBlock(ref.refBlock, ref.faceVec))
-        .catch(() => {})
-        .finally(() => {
-          this.inFlight = false;
-        });
+      sendInstantBlockPlace(this.bot, ref.refBlock, ref.faceVec, faceCenter);
       return true;
     }
 

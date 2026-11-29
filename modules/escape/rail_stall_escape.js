@@ -157,7 +157,7 @@ const railStallEscapeMethods = {
   /**
    * Evaluates 8 escape directions, verifying solid floor AT EVERY STEP (fixes cliff/void-walk bug!).
    */
-  _findBestEscapeYaw(avoidPos = null, allowStepUp = true) {
+  _findBestEscapeYaw(avoidPos = null, allowStepUp = true, preferPos = null) {
     if (!this.bot || !this.bot.entity || !this.bot.entity.position || typeof this.bot.blockAt !== 'function') {
       return null;
     }
@@ -165,10 +165,13 @@ const railStallEscapeMethods = {
     const probe = new Vec3(0, 0, 0);
     let best = null;
 
-    for (let i = 0; i < 8; i++) {
-      const yaw = (i * Math.PI) / 4;
+    // 16-direction (22.5° step) obstacle-aware sweep with shoulder clearance & 1-block gap jump-over
+    for (let i = 0; i < 16; i++) {
+      const yaw = (i * Math.PI) / 8;
       const dx = -Math.sin(yaw);
       const dz = -Math.cos(yaw);
+      const rx = Math.cos(yaw);
+      const rz = -Math.sin(yaw);
 
       let blocked = false;
       let needsJump = false;
@@ -176,14 +179,29 @@ const railStallEscapeMethods = {
       let allStepsHaveFloor = true;
 
       if (Math.abs(dx) > 0.25 && Math.abs(dz) > 0.25) {
-        const cxCol = inspectColumnStep(this.bot, base.x + Math.sign(dx) * 0.9, base.y, base.z);
-        const czCol = inspectColumnStep(this.bot, base.x, base.y, base.z + Math.sign(dz) * 0.9);
+        const cxCol = inspectColumnStep(this.bot, base.x + Math.sign(dx) * 0.85, base.y, base.z);
+        const czCol = inspectColumnStep(this.bot, base.x, base.y, base.z + Math.sign(dz) * 0.85);
         if ((cxCol.blocked || cxCol.needsJump) && (czCol.blocked || czCol.needsJump)) {
           continue;
         }
       }
 
-      for (const dist of [0.6, 1.2, 2.2]) {
+      // Shoulder edge clearance at 0.8b so the chosen detour doesn't clip a block corner
+      const lShoulder = inspectColumnStep(this.bot, base.x + dx * 0.8 - rx * 0.32, base.y, base.z + dz * 0.8 - rz * 0.32);
+      const rShoulder = inspectColumnStep(this.bot, base.x + dx * 0.8 + rx * 0.32, base.y, base.z + dz * 0.8 + rz * 0.32);
+      if (lShoulder.blocked || rShoulder.blocked) {
+        continue;
+      }
+      if (lShoulder.needsJump || rShoulder.needsJump) {
+        if (!allowStepUp) continue;
+        needsJump = true;
+      }
+
+      const dists = [0.6, 1.2, 2.0, 2.8];
+      let missingFloorAtMid = false;
+      let recoveredFloorAfterGap = false;
+
+      for (const dist of dists) {
         const sx = base.x + dx * dist;
         const sz = base.z + dz * dist;
         const bx = Math.floor(sx);
@@ -206,7 +224,7 @@ const railStallEscapeMethods = {
         }
         if (col.needsJump) needsJump = true;
 
-        // Per-step floor check (prevents walking off cliffs when dist=0.6 has floor and dist=1.2/2.2 is void)
+        // Per-step floor check (allows jumping over a 1-block trench at dist=1.2 if 2.0/2.8 has solid landing)
         let stepHasFloor = col.hasFloor;
         if (!stepHasFloor) {
           for (let down = 2; down <= 3; down++) {
@@ -223,18 +241,33 @@ const railStallEscapeMethods = {
           }
         }
         if (!stepHasFloor) {
-          allStepsHaveFloor = false;
-          break;
+          if (dist === 1.2 && allowStepUp && !hasLava) {
+            missingFloorAtMid = true;
+            needsJump = true;
+          } else {
+            allStepsHaveFloor = false;
+            break;
+          }
+        } else if (missingFloorAtMid && dist >= 2.0) {
+          recoveredFloorAfterGap = true;
         }
       }
 
-      if (blocked || !allStepsHaveFloor) continue;
+      if (blocked || !allStepsHaveFloor || (missingFloorAtMid && !recoveredFloorAfterGap)) continue;
 
-      let score = (hasLava ? -50 : 20) - (needsJump ? 1.5 : 0);
+      let score = (hasLava ? -50 : 20) - (needsJump ? 1.2 : 0) - (missingFloorAtMid ? 1.5 : 0);
       if (avoidPos) {
-        const ex = base.x + dx * 2.2 - avoidPos.x;
-        const ez = base.z + dz * 2.2 - avoidPos.z;
-        score += Math.sqrt(ex * ex + ez * ez) * 4.0;
+        const ex = base.x + dx * 2.4 - avoidPos.x;
+        const ez = base.z + dz * 2.4 - avoidPos.z;
+        score += Math.sqrt(ex * ex + ez * ez) * 3.8;
+      }
+      if (preferPos) {
+        const px = preferPos.x - (base.x + dx * 2.4);
+        const pz = preferPos.z - (base.z + dz * 2.4);
+        const curDx = preferPos.x - base.x;
+        const curDz = preferPos.z - base.z;
+        const progress = Math.sqrt(curDx * curDx + curDz * curDz) - Math.sqrt(px * px + pz * pz);
+        score += progress * 2.2;
       }
       if (!best || score > best.score) {
         best = { yaw, needsJump, score, hasLava };
@@ -357,7 +390,17 @@ const railStallEscapeMethods = {
         return false;
       }
       if (this.detourYaw !== null && this.aimer) {
-        this.aimer.stepTowardsAngles(this.detourYaw, 0.0, { speedMultiplier: 1.5 });
+        this.aimer.stepTowardsAngles(this.detourYaw, 0.0, { speedMultiplier: 1.6 });
+      }
+      // Live per-tick ledge/gap check along detourYaw so jumps fire right at the block edge
+      let liveJump = Boolean(this._detourNeedsJump);
+      if (this.detourYaw !== null && this.bot.entity && this.bot.entity.position) {
+        const p = this.bot.entity.position;
+        const fx = -Math.sin(this.detourYaw);
+        const fz = -Math.cos(this.detourYaw);
+        const ahead = inspectColumnStep(this.bot, p.x + fx * 0.95, p.y, p.z + fz * 0.95);
+        const far = inspectColumnStep(this.bot, p.x + fx * 2.1, p.y, p.z + fz * 2.1);
+        liveJump = Boolean(ahead.needsJump || (!ahead.hasFloor && !ahead.blocked && far.hasFloor));
       }
       if (typeof this.bot.setControlState === 'function') {
         this.bot.setControlState('sneak', false);
@@ -366,7 +409,7 @@ const railStallEscapeMethods = {
         this.bot.setControlState('left', false);
         this.bot.setControlState('right', false);
         this.bot.setControlState('sprint', this.bot.food > 6 && !this.isInWater());
-        this.bot.setControlState('jump', Boolean((this._detourNeedsJump && this.bot.entity.onGround) || this.isInWater()));
+        this.bot.setControlState('jump', Boolean((liveJump && this.bot.entity.onGround) || this.isInWater()));
       }
       return true;
     }
@@ -400,7 +443,7 @@ const railStallEscapeMethods = {
     this.lastCheckPos = pos.clone();
 
     const threshold = Math.min(6, this.escapeCfg.stallTicksThreshold || 6);
-    if (this.stallTicks < threshold || (now - this.lastStallRecoveryAt) < 900) {
+    if (this.stallTicks < threshold || (now - this.lastStallRecoveryAt) < 650) {
       return false;
     }
 
@@ -423,8 +466,9 @@ const railStallEscapeMethods = {
       }
     }
     const wallAvoidPos = wallCount > 0 ? new Vec3(wallSumX / wallCount, pos.y, wallSumZ / wallCount) : null;
+    const preferPos = target && target.isValid && target.position ? target.position : null;
 
-    const exit = this._findBestEscapeYaw(wallAvoidPos, true);
+    const exit = this._findBestEscapeYaw(wallAvoidPos, true, preferPos);
     if (exit && !exit.hasLava) {
       this._setActiveMode('STALL_UNSTICK');
       this.detourYaw = exit.yaw;
