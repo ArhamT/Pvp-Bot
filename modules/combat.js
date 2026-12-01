@@ -17,6 +17,9 @@ const { getMeleeWeaponMetrics, pickBestMeleeWeapon } = require('./enchant_utils'
 const { executeAttributeSwapAttack, isMaceDuelContext } = require('./mace_elytra');
 const { hasClearRaySegment } = require('./placement_los');
 const { LocalNavigator } = require('./local_nav');
+const { SpearLungeSkill } = require('./combat/spear_lunge');
+const { LungeSwapSkill } = require('./combat/lunge_swap');
+const { LungeChargeMaceSkill } = require('./combat/lunge_charge_mace');
 
 const ATTACK_SPEED_OVERRIDES = {
   mace: 0.6,
@@ -94,8 +97,6 @@ class CombatModule {
     this.breachSwapTicksRemaining = 0;
     this.breachSwappedAt = 0;
     this.spearSlot = -1;
-    this.lastSpearLungeTime = 0;
-    this.spearLungeTimer = null;
 
     // Target telemetry for smart crits & W-tap confirmation
     this.targetLastHurtTime = 0;
@@ -120,6 +121,11 @@ class CombatModule {
     // Pathfinder & 3D local A* detour state tracking (used whenever walls/cobwebs block direct approach)
     this.localNav = new LocalNavigator(bot, aimer);
     this.localNavHoldTicks = 0;
+
+    // Modular 1.21.11+ Spear Lunge, Lunge Swap & Lunge Charge Mace skills
+    this.spearLunge = new SpearLungeSkill(bot, config, aimer);
+    this.lungeSwap = new LungeSwapSkill(bot, config, aimer);
+    this.lungeChargeMace = new LungeChargeMaceSkill(bot, config, aimer);
     this.usingPathfinder = false;
     this.pathfinderHoldTicks = 0;
     this.lastPathGoalPos = null;
@@ -158,18 +164,7 @@ class CombatModule {
     if (this.bot && this.bot.inventory && typeof this.bot.inventory.removeListener === 'function') {
       this.bot.inventory.removeListener('updateSlot', this._onInventoryUpdateSlot);
     }
-    this.cancelSpearLunge();
     this.stopMovement();
-  }
-
-  /**
-   * Cancels any queued delayed Spear deactivateItem() timer safely.
-   */
-  cancelSpearLunge() {
-    if (this.spearLungeTimer) {
-      clearTimeout(this.spearLungeTimer);
-      this.spearLungeTimer = null;
-    }
   }
 
   /**
@@ -1005,7 +1000,47 @@ class CombatModule {
     this.critInProgress = false;
     this.shieldBreakActive = false;
     this.swapBackToSwordNextTick = false;
-    this.cancelSpearLunge();
+    if (this.spearLunge) this.spearLunge.cancel('release_control');
+    if (this.lungeSwap) this.lungeSwap.cancel('release_control');
+    if (this.lungeChargeMace) this.lungeChargeMace.cancel('release_control');
+  }
+
+  isSpearSkillBusy() {
+    return Boolean(
+      (this.spearLunge && this.spearLunge.isBusy()) ||
+      (this.lungeSwap && this.lungeSwap.isBusy()) ||
+      (this.lungeChargeMace && this.lungeChargeMace.isBusy())
+    );
+  }
+
+  _tickSpearSkills(target, blockedByTallWall) {
+    if (this.lungeChargeMace && this.lungeChargeMace.isBusy()) {
+      return this.lungeChargeMace.tick(target);
+    }
+    if (this.lungeSwap && this.lungeSwap.isBusy()) {
+      return this.lungeSwap.tick(target);
+    }
+    if (this.spearLunge && this.spearLunge.isBusy()) {
+      return this.spearLunge.tick(target);
+    }
+
+    if (blockedByTallWall || this.shieldBreakActive || this.breachSwapState !== 'IDLE') {
+      return false;
+    }
+
+    if (this.lungeChargeMace && this.lungeChargeMace.start(target)) {
+      return this.lungeChargeMace.tick(target);
+    }
+    if (this.lungeSwap && this.lungeSwap.startReachSwap(target)) {
+      return this.lungeSwap.tick(target);
+    }
+    if (this.lungeSwap && this.lungeSwap.startMobilitySwap(target)) {
+      return this.lungeSwap.tick(target);
+    }
+    if (this.spearLunge && this.spearLunge.start(target, { mode: 'GAP_CLOSE' })) {
+      return this.spearLunge.tick(target);
+    }
+    return false;
   }
 
   resetTransientState() {
@@ -1154,6 +1189,11 @@ class CombatModule {
       this.lastPathGoalPos = null;
     }
     this.pathfinderStuckTicks = 0;
+
+    // 2b. Tick modular 1.21.11+ Spear Lunge, Lunge Swap & Lunge Charge Mace skills
+    if (this._tickSpearSkills(target, blockedByTallWall)) {
+      return;
+    }
 
     // 3. Instant/crisp hitbox-locked aim (closest point on 3D AABB in melee, predicted torso when chasing)
     const aimStatus = reachDist <= 4.2

@@ -28,7 +28,6 @@ const { AERIAL_MODES } = require('./aerial/constants');
 const { elytraFlightMethods } = require('./aerial/elytra_flight');
 const { pearlCatchMethods } = require('./aerial/pearl_catch');
 const { maceComboMethods } = require('./aerial/mace_combos');
-const { spearLungeDiveMethods } = require('./aerial/spear_lunge_dive');
 const { spearMaceMethods } = require('./aerial/spear_mace');
 const { elytraMaceMethods } = require('./aerial/elytra_mace');
 const { elytraSpearMethods } = require('./aerial/elytra_spear');
@@ -73,9 +72,8 @@ class AerialModule {
     this._weaponEnchantDirty = true;
     this.weaponEnchantments = scanWeaponEnchantments(bot);
 
-    // Spear-to-Mace, Spear Lunge Dive, Wind Burst Chain & Direct Mace Launch state
+    // Spear-to-Mace, Wind Burst Chain & Direct Mace Launch state
     this.lastSpearMaceTime = 0;
-    this.lastSpearLungeDiveTime = 0;
     this.lastMaceLaunchTime = 0;
     this.spearLaunchTicks = 0;
     this.windBurstBounceTicks = 0;
@@ -762,7 +760,6 @@ class AerialModule {
     if (this.mode === AERIAL_MODES.PEARL_CATCH) return this._tickPearlCatch(target);
     if (this.mode === AERIAL_MODES.STUN_SLAM) return this._tickStunSlam(target);
     if (this.mode === AERIAL_MODES.MACE_LAUNCH) return this._tickMaceLaunch(target);
-    if (this.mode === AERIAL_MODES.SPEAR_LUNGE_DIVE) return this._tickSpearLungeDive(target);
     if (this.mode === AERIAL_MODES.SPEAR_MACE) return this._tickSpearMace(target);
     if (this.mode === AERIAL_MODES.ELYTRA_DIVE) return this._tickElytraDive(target);
     if (this.mode === AERIAL_MODES.ELYTRA_SPEAR) return this._tickElytraSpear(target);
@@ -807,11 +804,6 @@ class AerialModule {
     if (this._canStartElytraSpear(target)) {
       this._enterElytraSpear();
       return this._tickElytraSpear(target);
-    }
-
-    if (this._canStartSpearLungeDive(target)) {
-      this._enterSpearLungeDive();
-      return this._tickSpearLungeDive(target);
     }
 
     if (this._canStartSpearMace(target)) {
@@ -902,7 +894,6 @@ Object.assign(
   elytraFlightMethods,
   pearlCatchMethods,
   maceComboMethods,
-  spearLungeDiveMethods,
   spearMaceMethods,
   elytraMaceMethods,
   elytraSpearMethods,
