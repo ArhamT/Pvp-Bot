@@ -22,6 +22,7 @@ const { EscapeModule } = require('./modules/escape');
 const { LiquidDenyModule } = require('./modules/liquid_deny');
 const { BlockTacticsModule } = require('./modules/block_tactics');
 const { RedWoolZoneModule } = require('./modules/red_wool_zone');
+const { NethpotModule } = require('./modules/nethpot');
 const { packetSanitizerMethods } = require('./modules/controller/packet_sanitizer');
 const { arenaDetectorMethods, stripColorCodes } = require('./modules/controller/arena_detector');
 const { spawnRoamMethods } = require('./modules/controller/spawn_roam');
@@ -313,6 +314,7 @@ class PvPBotController {
         this.liquidDeny = new LiquidDenyModule(bot, this.config, this.aimer);
         this.blockTactics = new BlockTacticsModule(bot, this.config, this.aimer, this.prediction, this.survival);
         this.redWoolZone = new RedWoolZoneModule(bot, this.config, this.aimer);
+        this.nethpot = new NethpotModule(bot, this.config, this.aimer, this.survival);
 
         if (bot.inventory && typeof bot.inventory.on === 'function') {
           this._onArenaInvUpdate = () => this._invalidateArenaInventoryCache();
@@ -538,6 +540,7 @@ class PvPBotController {
     if (this.liquidDeny) this.liquidDeny.cancel();
     if (this.blockTactics) this.blockTactics.cancel();
     if (this.redWoolZone) this.redWoolZone.cancel();
+    if (this.nethpot) this.nethpot.cancel();
     if (nextState === STATES.IDLE && this.prediction) {
       this.prediction.clear();
     }
@@ -1054,6 +1057,18 @@ class PvPBotController {
 
     // 4b. Competitive Block Tactics (Sprint Cut-Off Trap, Anti-Bow Cover Wall, Step-Up High-Ground)
     if (!spearSkillBusy && this.blockTactics && this.blockTactics.tick(target)) {
+      if (this.combat) this.combat.resetTransientState();
+      return;
+    }
+
+    // 4c. High-Tier Nethpot Macro & Tactical Skills (MendCycleMacro, SmartGapAndCancel, DuraTradeCombos, AntiStrafeGroundHold)
+    if (
+      !spearSkillBusy &&
+      this.nethpot &&
+      this.survival &&
+      this.survival.isNethPotKit() &&
+      this.nethpot.tick(target)
+    ) {
       if (this.combat) this.combat.resetTransientState();
       return;
     }

@@ -719,10 +719,15 @@ const potionsFoodMethods = {
     const safeHp = this.survCfg.safeHealthThreshold || 16;
     const isGlidingAirborne = Boolean(this.bot.entity.elytraFlying && !this.bot.entity.onGround);
 
-    // 1. HT1 NethPot Inline Instant Health II Snap-Pot & Rapid Double-Pot Chain:
-    //    - Triggers at HP <= inlinePotHealthThreshold (12 HP -> 1 Instant Health II = 20 HP full!)
-    //    - At HP <= nethpotDoublePotThreshold (8 HP) or mid-chain, fires rapid 2nd pot (150ms) until >= safeHp!
-    const inlineThreshold = this.survCfg.inlinePotHealthThreshold !== undefined ? this.survCfg.inlinePotHealthThreshold : 12;
+    const inNethPot = this.isNethPotKit();
+    const nethpotMacroOwned = inNethPot && (!this.config || !this.config.nethpot || this.config.nethpot.enabled !== false);
+
+    // 1. Inline Instant Health II Snap-Pot & Rapid Double-Pot Chain:
+    //    When NethpotModule owns Nethpot macro, defer normal 12 HP inline splashing to MendCycleMacro
+    //    and only fire emergency double-pot saves at <= nethpotDoublePotThreshold (8 HP) here.
+    const inlineThreshold = nethpotMacroOwned
+      ? (this.survCfg.nethpotDoublePotThreshold !== undefined ? this.survCfg.nethpotDoublePotThreshold : 8)
+      : (this.survCfg.inlinePotHealthThreshold !== undefined ? this.survCfg.inlinePotHealthThreshold : 12);
     const doublePotThreshold = this.survCfg.nethpotDoublePotThreshold !== undefined ? this.survCfg.nethpotDoublePotThreshold : 8;
     const inPotChain = now <= this.activePotChainUntil && this.bot.health < safeHp;
     const shouldInlineHeal = this.bot.health <= inlineThreshold || inPotChain;
@@ -790,45 +795,25 @@ const potionsFoodMethods = {
       }
     }
 
-    const inNethPot = this.isNethPotKit();
-
-    // 4. HT1 NethPot Absorption Golden Apple Maintenance:
-    //    Always keep +4 Absorption hearts + Regeneration II up! Triggers at dist >= 4.2b in NethPot
-    //    (7.5b in other kits) whenever Absorption is missing, HP >= 11, and >= 6.5s since last gapple.
-    const preGapDist = inNethPot ? 4.2 : 7.5;
+    // 4. Non-NethPot Absorption Golden Apple Maintenance (Nethpot gapping & gap-cancel are owned by NethpotModule):
     if (
+      !nethpotMacroOwned &&
       !isGlidingAirborne &&
       !this.isConsuming &&
       !this.equipBusy &&
-      dist >= preGapDist &&
+      dist >= 7.5 &&
       this.canEatGoldenApple({ preGap: true })
     ) {
       const gapple = this.findGoldenApple();
       if (gapple) {
         this._startEatingFood(gapple);
-        if (inNethPot && typeof this._strafeKiteWhileEating === 'function') {
-          this._strafeKiteWhileEating(target);
-        } else {
-          this._moveAwayWalk(target);
-        }
+        this._moveAwayWalk(target);
         return true;
       }
     }
 
-    // 4b. HT1 NethPot Inline Out-Of-Pots Golden Apple & Hunger Refill (ZERO running backwards!):
-    //     When all Splash Healing Potions are empty and HP <= 12 (respecting 5.5s Regen cooldown!),
-    //     eat 1 Golden Apple inline while strafe-kiting facing the opponent, then immediately re-engage!
+    // 4b. Nethpot Hunger Refill (only regular food when food <= 12; NethpotModule owns gapple/pot macro):
     if (inNethPot && !isGlidingAirborne && !this.isConsuming && !this.equipBusy) {
-      if (this.bot.health <= 12 && this.canEatGoldenApple()) {
-        const gapple = this.findGoldenApple();
-        if (gapple) {
-          this._startEatingFood(gapple);
-          if (typeof this._strafeKiteWhileEating === 'function') {
-            this._strafeKiteWhileEating(target);
-          }
-          return true;
-        }
-      }
       if (this.bot.food <= 12 && (dist >= 3.8 || this.bot.food <= 8)) {
         const hungerFood = this.findBestHungerFood();
         if (hungerFood) {

@@ -279,6 +279,19 @@
     "autoSortHotbar": true,
     "inventoryClickDelayMs": 120
   },
+  "nethpot": {
+    "enabled": true,
+    "lowHpGapThreshold": 10.0,
+    "emergencySplashHp": 6.5,
+    "phase1MaxPotsUsed": 4,
+    "midGamePotReserve": 3,
+    "highPingCritAdjustMs": 80,
+    "cornerSafetyRadius": 2.2,
+    "duraComboMode": "turn_disengage",
+    "highHpGapTriggerCount": 2,
+    "antiStrafeEnabled": true,
+    "duraComboTimeoutTicks": 70
+  },
   "ranged": {
     "enabled": true,
     "bowEnabled": false,
