@@ -127,6 +127,8 @@
       "minSpearDurability": 10,
       "lungeComboMinHealth": 8,
       "maceEnchantPriority": "auto",
+      "minLungeChargeRatio": 0.95,
+      "minSpearReachChargeRatio": 0.85,
       "reachSwapPreferMace": false,
       "chargeUseWindCharge": true,
       "jumpLungePitchDeg": 24,

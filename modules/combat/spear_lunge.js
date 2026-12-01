@@ -34,6 +34,7 @@ class SpearLungeSkill {
     this.state = 'IDLE'; // 'IDLE' | 'EQUIP_AIM' | 'JAB'
     this.mode = null;    // 'GAP_CLOSE' | 'DISENGAGE'
     this.ticks = 0;
+    this.spearSwappedAt = 0;
     this.desiredYaw = null;
     this.lastUsedAt = 0;
     this.lastAbortReason = null;
@@ -47,6 +48,7 @@ class SpearLungeSkill {
     this.state = 'IDLE';
     this.mode = null;
     this.ticks = 0;
+    this.spearSwappedAt = 0;
     this.desiredYaw = null;
     this.lastAbortReason = reason;
   }
@@ -111,6 +113,7 @@ class SpearLungeSkill {
     this.state = 'EQUIP_AIM';
     this.mode = check.mode;
     this.ticks = 0;
+    this.spearSwappedAt = 0;
     this.desiredYaw = typeof opts.yaw === 'number' ? opts.yaw : null;
     this.lastAbortReason = null;
     return true;
@@ -135,7 +138,7 @@ class SpearLungeSkill {
     this.ticks++;
 
     const now = opts.now !== undefined ? opts.now : Date.now();
-    const maxTicks = this.cfg.lungeTimeoutTicks !== undefined ? this.cfg.lungeTimeoutTicks : 10;
+    const maxTicks = this.cfg.lungeTimeoutTicks !== undefined ? this.cfg.lungeTimeoutTicks : 30;
     if (this.ticks > maxTicks) {
       this.cancel('timeout');
       return false;
@@ -184,10 +187,17 @@ class SpearLungeSkill {
 
     const preferredSlot = this.cfg.preferredSpearSlot !== undefined ? this.cfg.preferredSpearSlot : -1;
     const eq = equipItemRecord(this.bot, spear, preferredSlot);
+    if (eq.swapped) {
+      this.spearSwappedAt = now;
+    }
+
+    const minChargeRatio = this.cfg.minLungeChargeRatio !== undefined ? this.cfg.minLungeChargeRatio : 0.95;
+    const requiredChargeMs = Math.round(1000 * minChargeRatio);
+    const chargeReady = this.spearSwappedAt === 0 || (now - this.spearSwappedAt) >= requiredChargeMs;
 
     if (this.state === 'EQUIP_AIM') {
-      // Wait for 1-tick slot settle + aim alignment before firing jab
-      if (eq.held && !eq.swapped && aim.aligned) {
+      // Wait for 1-tick slot settle + full Spear attack cooldown + aim alignment before firing jab
+      if (eq.held && !eq.swapped && aim.aligned && chargeReady) {
         this.state = 'JAB';
       } else {
         return true;
@@ -195,7 +205,7 @@ class SpearLungeSkill {
     }
 
     if (this.state === 'JAB') {
-      if (eq.swapped || !eq.held || !aim.aligned) {
+      if (eq.swapped || !eq.held || !aim.aligned || !chargeReady) {
         return true;
       }
       const reachDist = target ? getReachDistance(this.bot, target) : Infinity;

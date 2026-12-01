@@ -45,6 +45,7 @@ class LungeChargeMaceSkill {
     this.mode = null; // 'JUMP_LUNGE_SLAM' | 'CHARGE_MACE_FINISH'
     this.ticks = 0;
     this.stageTicks = 0;
+    this.spearSwappedAt = 0;
     this.peakY = null;
     this.fallDistance = 0;
     this.isChargingSpear = false;
@@ -77,6 +78,7 @@ class LungeChargeMaceSkill {
     this.mode = null;
     this.ticks = 0;
     this.stageTicks = 0;
+    this.spearSwappedAt = 0;
     this.peakY = null;
     this.fallDistance = 0;
     this.chargeTicks = 0;
@@ -143,6 +145,12 @@ class LungeChargeMaceSkill {
       if (mode === 'JUMP_LUNGE_SLAM') {
         if (!phys.env.onGround) return { ok: false, reason: 'not_grounded' };
         if (dist < 2.2 || dist > 6.5) return { ok: false, reason: 'out_of_range' };
+        // MC 1.21.11 Lunge is strictly horizontal: flat ground jump (~1.25b) needs a Wind Charge OR >= 0.4b ledge advantage to clear 1.5b smash threshold!
+        const heightAdv = this.bot.entity.position.y - target.position.y;
+        const hasWindCharge = Boolean(findInventoryItem(this.bot, 'wind_charge'));
+        if (!hasWindCharge && heightAdv < 0.4) {
+          return { ok: false, reason: 'needs_wind_charge_or_elevation' };
+        }
       } else {
         if (dist < 4.2 || dist > 13.5) return { ok: false, reason: 'out_of_range' };
       }
@@ -160,6 +168,7 @@ class LungeChargeMaceSkill {
     this.mode = check.mode;
     this.ticks = 0;
     this.stageTicks = 0;
+    this.spearSwappedAt = 0;
     this.peakY = this.bot.entity.position ? this.bot.entity.position.y : null;
     this.fallDistance = 0;
     this.isChargingSpear = false;
@@ -181,7 +190,7 @@ class LungeChargeMaceSkill {
     this.stageTicks++;
 
     const now = opts.now !== undefined ? opts.now : Date.now();
-    const maxTicks = this.cfg.lungeComboTimeoutTicks !== undefined ? this.cfg.lungeComboTimeoutTicks : 55;
+    const maxTicks = this.cfg.lungeComboTimeoutTicks !== undefined ? this.cfg.lungeComboTimeoutTicks : 75;
     if (this.ticks > maxTicks) {
       this.cancel('timeout');
       return false;
@@ -224,6 +233,7 @@ class LungeChargeMaceSkill {
     this._updateFallTracking();
 
     if (this.state === 'SLAM_EQUIP_LAUNCH') return this._tickSlamEquipLaunch(target, env, now);
+    if (this.state === 'SLAM_WIND_BOOST') return this._tickSlamWindBoost(target, env);
     if (this.state === 'SLAM_AIRBORNE') return this._tickSlamAirborne(target, env, now);
     if (this.state === 'CHARGE_LUNGE_ACCEL') return this._tickChargeLungeAccel(target, env, now);
     if (this.state === 'CHARGE_WIND_BOOST') return this._tickChargeWindBoost(target, env);
@@ -239,7 +249,7 @@ class LungeChargeMaceSkill {
   // Mode A: Jump-Lunge Insta-Slam
   // =========================================================================
   _tickSlamEquipLaunch(target, env, now) {
-    if (this.stageTicks > 10) {
+    if (this.stageTicks > 26) {
       this.cancel('launch_timeout');
       return false;
     }
@@ -252,9 +262,9 @@ class LungeChargeMaceSkill {
 
     const pos = this.bot.entity.position;
     const yaw = Math.atan2(-(target.position.x - pos.x), -(target.position.z - pos.z));
-    const launchPitchDeg = this.cfg.jumpLungePitchDeg !== undefined ? this.cfg.jumpLungePitchDeg : 24;
+    // Horizontal pitch (0 rad) maximizes MC 1.21.11 horizontal Lunge dash
     const aim = this.aimer
-      ? this.aimer.stepTowardsAngles(yaw, launchPitchDeg * DEG_TO_RAD, {
+      ? this.aimer.stepTowardsAngles(yaw, 0.0, {
           speedMultiplier: 2.8,
           toleranceRad: 0.16,
           force: true,
@@ -264,15 +274,20 @@ class LungeChargeMaceSkill {
 
     const prefSpearSlot = this.cfg.preferredSpearSlot !== undefined ? this.cfg.preferredSpearSlot : -1;
     const eq = equipItemRecord(this.bot, spear, prefSpearSlot);
+    if (eq.swapped) {
+      this.spearSwappedAt = now;
+    }
+    const minChargeRatio = this.cfg.minLungeChargeRatio !== undefined ? this.cfg.minLungeChargeRatio : 0.95;
+    const chargeReady = this.spearSwappedAt === 0 || (now - this.spearSwappedAt) >= Math.round(1000 * minChargeRatio);
 
     if (typeof this.bot.setControlState === 'function') {
       this.bot.setControlState('forward', true);
       this.bot.setControlState('back', false);
       this.bot.setControlState('sprint', env.food > 6);
-      this.bot.setControlState('jump', env.onGround);
+      this.bot.setControlState('jump', env.onGround && chargeReady);
     }
 
-    if (eq.held && !eq.swapped && aim.aligned) {
+    if (eq.held && !eq.swapped && aim.aligned && chargeReady) {
       const reachDist = getReachDistance(this.bot, target);
       if (reachDist >= SPEAR_MIN_HIT_RANGE && reachDist <= SPEAR_MAX_HIT_RANGE && typeof this.bot.attack === 'function') {
         this.bot.attack(target);
@@ -280,6 +295,47 @@ class LungeChargeMaceSkill {
         this.bot.swingArm('right');
       }
       this.lastUsedAt = now;
+      const heightAdv = pos.y - target.position.y;
+      const windRec = findInventoryItem(this.bot, 'wind_charge');
+      this.state = (windRec && heightAdv < 0.4) ? 'SLAM_WIND_BOOST' : 'SLAM_AIRBORNE';
+      this.stageTicks = 0;
+      return true;
+    }
+    return true;
+  }
+
+  _tickSlamWindBoost(target, env) {
+    if (this.stageTicks > 6) {
+      this.state = 'SLAM_AIRBORNE';
+      this.stageTicks = 0;
+      return true;
+    }
+    const windRec = findInventoryItem(this.bot, 'wind_charge');
+    if (!windRec) {
+      this.state = 'SLAM_AIRBORNE';
+      this.stageTicks = 0;
+      return true;
+    }
+    const eq = equipItemRecord(this.bot, { item: windRec.item, inHotbar: windRec.inHotbar, hotbarIndex: windRec.hotbarIndex });
+    const aim = this.aimer
+      ? this.aimer.stepTowardsAngles(this.bot.entity.yaw || 0, -82 * DEG_TO_RAD, {
+          speedMultiplier: 3.0,
+          toleranceRad: 0.2,
+          force: true,
+          requireServerSync: true
+        })
+      : { aligned: true };
+
+    if (typeof this.bot.setControlState === 'function') {
+      this.bot.setControlState('forward', true);
+      this.bot.setControlState('sprint', env.food > 6);
+      this.bot.setControlState('jump', env.onGround);
+    }
+
+    if (eq.held && !eq.swapped && aim.aligned) {
+      if (typeof this.bot.activateItem === 'function') {
+        this.bot.activateItem(false);
+      }
       this.state = 'SLAM_AIRBORNE';
       this.stageTicks = 0;
       return true;
@@ -361,7 +417,7 @@ class LungeChargeMaceSkill {
   // Mode B: Lunge-Boosted Spear Charge into Mace Finish
   // =========================================================================
   _tickChargeLungeAccel(target, env, now) {
-    if (this.stageTicks > 10) {
+    if (this.stageTicks > 26) {
       this.cancel('accel_timeout');
       return false;
     }
@@ -385,6 +441,11 @@ class LungeChargeMaceSkill {
 
     const prefSpearSlot = this.cfg.preferredSpearSlot !== undefined ? this.cfg.preferredSpearSlot : -1;
     const eq = equipItemRecord(this.bot, spear, prefSpearSlot);
+    if (eq.swapped) {
+      this.spearSwappedAt = now;
+    }
+    const minChargeRatio = this.cfg.minLungeChargeRatio !== undefined ? this.cfg.minLungeChargeRatio : 0.95;
+    const chargeReady = this.spearSwappedAt === 0 || (now - this.spearSwappedAt) >= Math.round(1000 * minChargeRatio);
 
     if (typeof this.bot.setControlState === 'function') {
       this.bot.setControlState('forward', true);
@@ -393,7 +454,7 @@ class LungeChargeMaceSkill {
       this.bot.setControlState('jump', false);
     }
 
-    if (eq.held && !eq.swapped && aim.aligned) {
+    if (eq.held && !eq.swapped && aim.aligned && chargeReady) {
       if (typeof this.bot.swingArm === 'function') {
         this.bot.swingArm('right');
       }

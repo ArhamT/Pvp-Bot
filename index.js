@@ -1027,29 +1027,33 @@ class PvPBotController {
       return;
     }
 
+    const spearSkillBusy = Boolean(this.combat && typeof this.combat.isSpearSkillBusy === 'function' && this.combat.isSpearSkillBusy());
+
     // 2. Aerial Mace / Elytra-Rocket / Pearl-Catch / Spear-Mace PvP
-    if (this.config.aerial && this.config.aerial.enabled !== false && this.aerial && this.aerial.tick(target)) {
+    if (!spearSkillBusy && this.config.aerial && this.config.aerial.enabled !== false && this.aerial && this.aerial.tick(target)) {
       if (this.combat) this.combat.resetTransientState();
       return;
     }
 
     // 3. End Crystal & Respawn Anchor PvP (legacy TNT Minecart / rail-cart combos deprecated)
-    if (this.burst && this.burst.tick(target)) {
+    if (!spearSkillBusy && this.burst && this.burst.tick(target)) {
       if (this.combat) this.combat.resetTransientState();
       return;
     }
 
     // 4. Ranged (Chase Pearls, Predictive Cobweb/Lava Traps, Bow/Crossbow)
-    if (!this.ranged.isBusy()) {
-      this.ranged.tryEnderPearl(target, 'chase') || this.ranged.tryCloseUtility(target);
-    }
-    if (this.ranged.tick(target)) {
-      if (this.combat) this.combat.resetTransientState();
-      return;
+    if (!spearSkillBusy) {
+      if (!this.ranged.isBusy()) {
+        this.ranged.tryEnderPearl(target, 'chase') || this.ranged.tryCloseUtility(target);
+      }
+      if (this.ranged.tick(target)) {
+        if (this.combat) this.combat.resetTransientState();
+        return;
+      }
     }
 
     // 4b. Competitive Block Tactics (Sprint Cut-Off Trap, Anti-Bow Cover Wall, Step-Up High-Ground)
-    if (this.blockTactics && this.blockTactics.tick(target)) {
+    if (!spearSkillBusy && this.blockTactics && this.blockTactics.tick(target)) {
       if (this.combat) this.combat.resetTransientState();
       return;
     }

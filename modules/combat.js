@@ -1098,7 +1098,10 @@ class CombatModule {
 
     // 1. Weapon management: handle sequential Ground Breach swap-back / hold,
     //    axe shield-break swap / swap-back, or default hotbar Sword.
-    this._updateWeaponForTarget(target);
+    //    NEVER override held slot while a modular Spear Lunge / Swap / Charge skill is active!
+    if (!this.isSpearSkillBusy()) {
+      this._updateWeaponForTarget(target);
+    }
 
     // 2. Obstacle-aware routing when a wall, pillar, fence, or cobweb blocks direct approach:
     //    - Primary: fast 3D jump-aware LocalNavigator (A*, <1ms, works at >= 2.2b, zero corner snagging!)

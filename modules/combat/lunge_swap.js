@@ -40,6 +40,7 @@ class LungeSwapSkill {
     this.subMode = null; // 'MOBILITY_SWAP' | 'REACH_SWAP'
     this.ticks = 0;
     this.waitTicksRemaining = 0;
+    this.spearSwappedAt = 0;
     this.anchorSlot = -1;
     this.returnSlot = -1;
     this.desiredYaw = null;
@@ -57,6 +58,7 @@ class LungeSwapSkill {
     this.subMode = null;
     this.ticks = 0;
     this.waitTicksRemaining = 0;
+    this.spearSwappedAt = 0;
     this.anchorSlot = -1;
     this.returnSlot = -1;
     this.desiredYaw = null;
@@ -149,6 +151,7 @@ class LungeSwapSkill {
     this.subMode = 'MOBILITY_SWAP';
     this.ticks = 0;
     this.waitTicksRemaining = 0;
+    this.spearSwappedAt = 0;
     this.desiredYaw = typeof opts.yaw === 'number' ? opts.yaw : null;
     this.returnSlot = opts.returnSlot !== undefined ? opts.returnSlot : this._resolveReturnSlot(false);
     this.lastAbortReason = null;
@@ -180,6 +183,7 @@ class LungeSwapSkill {
     this.subMode = 'REACH_SWAP';
     this.ticks = 0;
     this.waitTicksRemaining = 0;
+    this.spearSwappedAt = 0;
     this.anchorSlot = -1;
     this.desiredYaw = null;
     this.returnSlot = opts.returnSlot !== undefined
@@ -198,7 +202,7 @@ class LungeSwapSkill {
     this.ticks++;
 
     const now = opts.now !== undefined ? opts.now : Date.now();
-    const maxTicks = this.cfg.lungeSwapTimeoutTicks !== undefined ? this.cfg.lungeSwapTimeoutTicks : 14;
+    const maxTicks = this.cfg.lungeSwapTimeoutTicks !== undefined ? this.cfg.lungeSwapTimeoutTicks : 34;
     if (this.ticks > maxTicks) {
       this.cancel('timeout');
       return false;
@@ -252,6 +256,15 @@ class LungeSwapSkill {
       } else {
         const prefSpearSlot = this.cfg.preferredSpearSlot !== undefined ? this.cfg.preferredSpearSlot : -1;
         const eq = equipItemRecord(this.bot, spear, prefSpearSlot);
+        if (eq.swapped) {
+          this.spearSwappedAt = now;
+        }
+
+        const minChargeRatio = this.subMode === 'MOBILITY_SWAP'
+          ? (this.cfg.minLungeChargeRatio !== undefined ? this.cfg.minLungeChargeRatio : 0.95)
+          : (this.cfg.minSpearReachChargeRatio !== undefined ? this.cfg.minSpearReachChargeRatio : 0.85);
+        const requiredChargeMs = Math.round(1000 * minChargeRatio);
+        const chargeReady = this.spearSwappedAt === 0 || (now - this.spearSwappedAt) >= requiredChargeMs;
 
         let aim = { aligned: true };
         if (this.aimer) {
@@ -285,7 +298,7 @@ class LungeSwapSkill {
         }
 
         if (this.state === 'EQUIP_SPEAR') {
-          if (eq.held && !eq.swapped && aim.aligned) {
+          if (eq.held && !eq.swapped && aim.aligned && chargeReady) {
             this.state = 'SPEAR_JAB';
           } else {
             return true;
@@ -293,7 +306,7 @@ class LungeSwapSkill {
         }
 
         if (this.state === 'SPEAR_JAB') {
-          if (eq.swapped || !eq.held || !aim.aligned) return true;
+          if (eq.swapped || !eq.held || !aim.aligned || !chargeReady) return true;
           if (
             target &&
             reachDist >= SPEAR_MIN_HIT_RANGE &&
