@@ -8,6 +8,7 @@ const {
 } = require('./constants');
 const { findInventoryItem, ensureItemHeld } = require('./inventory_utils');
 const { BlockMiner } = require('./mining');
+const { LocalNavigator } = require('./local_nav');
 const { WaterBucketController } = require('./escape/water_bucket_helper');
 const { cobwebEscapeMethods } = require('./escape/cobweb_escape');
 const { liquidEscapeMethods } = require('./escape/liquid_escape');
@@ -45,6 +46,7 @@ class EscapeModule {
     this._cobwebDigToken = 0;
     this._chorusInFlight = false;
     this.miner = new BlockMiner(bot, aimer);
+    this.localNav = new LocalNavigator(bot, aimer);
     this.waterCtrl = new WaterBucketController(bot, aimer);
 
     this.pearlSettleTicks = 0;
@@ -110,7 +112,10 @@ class EscapeModule {
     this.cobwebDigPos = null;
     this._chorusInFlight = false;
     if (this.miner) this.miner.cancel();
+    if (this.localNav) this.localNav.reset();
     if (this.waterCtrl) this.waterCtrl.cancel();
+    this._stallNavActive = false;
+    this._stallOrigin = null;
     this.pearlSettleTicks = 0;
     this.cobwebPearlSettleTicks = 0;
     this.waterStuckTicks = 0;

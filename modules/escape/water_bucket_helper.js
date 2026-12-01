@@ -2,6 +2,7 @@
 
 const { Vec3 } = require('vec3');
 const { findInventoryItem, ensureItemHeld, findNearestLiquidSource } = require('../inventory_utils');
+const { canSeeBlockFace, findVisiblePlacementRef } = require('../placement_los');
 
 /**
  * Unified anti-cheat-safe Water Bucket FSM (`EQUIP_PLACE -> PICKUP_WAIT`)
@@ -20,6 +21,7 @@ class WaterBucketController {
     this.ticks = 0;
     this.elapsedTicks = 0;
     this.placeTicks = 0;
+    this.retryCount = 0;
     this.lastPlacedAt = { cobweb: 0, fire: 0, lava: 0 };
     this.failedUntil = { cobweb: 0, fire: 0, lava: 0 };
   }
@@ -36,6 +38,7 @@ class WaterBucketController {
     this.ticks = 0;
     this.elapsedTicks = 0;
     this.placeTicks = 0;
+    this.retryCount = 0;
   }
 
   isInNether() {
@@ -60,6 +63,57 @@ class WaterBucketController {
   }
 
   /**
+   * Finds the highest-priority visible solid surface to raycast-place water with `use_item`
+   * so water either spawns directly inside `targetPos` (cobweb/fire) or immediately flows into it:
+   * 1. Top face of solid block directly beneath `targetPos`
+   * 2. Any adjacent solid block face pointing into `targetPos` (works for floating/head-level cobwebs!)
+   * 3. Top face of solid block beneath the bot's own feet (flows horizontally into edge cobwebs!)
+   * 4. Top face of any solid floor block 1 block horizontally adjacent to `targetPos`
+   */
+  _findBestWaterPlacementPoint(targetPos) {
+    if (!this.bot || !this.bot.entity || !this.bot.entity.position || typeof this.bot.blockAt !== 'function') {
+      return null;
+    }
+    const opts = { aimer: this.aimer, maxReach: 4.4 };
+
+    if (targetPos) {
+      // 1. Direct floor beneath cobweb/target
+      const floorPos = targetPos.offset(0, -1, 0);
+      const floorBlock = this.bot.blockAt(floorPos);
+      if (floorBlock && floorBlock.boundingBox === 'block') {
+        const vis = canSeeBlockFace(this.bot, floorPos, new Vec3(0, 1, 0), opts);
+        if (vis && vis.aimPos) return vis.aimPos;
+      }
+
+      // 2. Any adjacent solid wall/ceiling face pointing into targetPos
+      const sideRef = findVisiblePlacementRef(this.bot, targetPos, opts);
+      if (sideRef && sideRef.aimPos) return sideRef.aimPos;
+    }
+
+    // 3. Floor beneath bot's own feet (water flows 1b horizontally into edge-clipped cobweb!)
+    const botFeet = this.bot.entity.position.floored();
+    const botFloorPos = botFeet.offset(0, -1, 0);
+    const botFloor = this.bot.blockAt(botFloorPos);
+    if (botFloor && botFloor.boundingBox === 'block') {
+      const vis = canSeeBlockFace(this.bot, botFloorPos, new Vec3(0, 1, 0), opts);
+      if (vis && vis.aimPos) return vis.aimPos;
+    }
+
+    // 4. Adjacent floor block around targetPos at same Y-1
+    if (targetPos) {
+      for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        const adjFloorPos = targetPos.offset(dx, -1, dz);
+        const adjFloor = this.bot.blockAt(adjFloorPos);
+        if (!adjFloor || adjFloor.boundingBox !== 'block') continue;
+        const vis = canSeeBlockFace(this.bot, adjFloorPos, new Vec3(0, 1, 0), opts);
+        if (vis && vis.aimPos) return vis.aimPos;
+      }
+    }
+
+    return null;
+  }
+
+  /**
    * Advances or starts a water-bucket place-and-pickup cycle.
    * `options`: `{ kind, targetPos, aimPoint, pitchOverride, pickupTicks, checkStillNeeded }`
    */
@@ -79,6 +133,21 @@ class WaterBucketController {
       const stillNeeded = typeof options.checkStillNeeded === 'function' ? options.checkStillNeeded() : false;
       const emptyBucket = findInventoryItem(this.bot, 'bucket');
       const waterSrc = this.findNearestWater(this.targetPos || this.bot.entity.position, 3);
+
+      // If water didn't spawn after 3 ticks and we still have a full water_bucket, retry placement once immediately!
+      if (
+        stillNeeded &&
+        this.elapsedTicks >= 3 &&
+        !waterSrc &&
+        this.retryCount < 1 &&
+        findInventoryItem(this.bot, 'water_bucket')
+      ) {
+        this.retryCount++;
+        this.state = 'EQUIP_PLACE';
+        this.placeTicks = 0;
+        this.elapsedTicks = 0;
+        return true;
+      }
 
       // For cobwebs, water needs 4–9 ticks (200–450ms) to flow & wash the web away!
       // Scoop immediately once the cobweb/fire is gone (`!stillNeeded && elapsedTicks >= 2`),
@@ -134,7 +203,7 @@ class WaterBucketController {
     this.state = 'EQUIP_PLACE';
     this.placeTicks++;
 
-    if (this.placeTicks > 8) {
+    if (this.placeTicks > 14) {
       this.failedUntil[kind] = now + 2200;
       this.cancel();
       return false;
@@ -146,28 +215,36 @@ class WaterBucketController {
       this.targetPos = this.bot.entity.position.floored();
     }
 
-    // For cobweb/feet placement, target the TOP face of the solid floor block beneath `targetPos`
-    // so Minecraft's bucket raycast hits the solid block and places water directly into the cobweb!
-    let floorBlock = null;
-    if (typeof this.bot.blockAt === 'function' && this.targetPos) {
-      const below = this.bot.blockAt(this.targetPos.offset(0, -1, 0));
-      if (below && below.boundingBox === 'block') {
-        floorBlock = below;
-      }
-    }
+    // Find an exact visible solid face (cobweb floor -> adjacent wall -> bot's own feet floor -> adjacent floor)
+    // so vanilla/Paper `use_item` raycast places water reliably even when barely clipping a cobweb edge!
+    const bestAimPoint = kind === 'cobweb'
+      ? this._findBestWaterPlacementPoint(this.targetPos)
+      : (this._findBestWaterPlacementPoint(this.targetPos) || options.aimPoint || null);
 
     let aim = { aligned: true };
     if (this.aimer) {
-      if (floorBlock && kind === 'cobweb') {
-        aim = this.aimer.stepTowardsPoint(floorBlock.position.offset(0.5, 0.98, 0.5), {
-          speedMultiplier: 2.2,
-          toleranceRad: 0.25
+      if (bestAimPoint) {
+        aim = this.aimer.stepTowardsPoint(bestAimPoint, {
+          speedMultiplier: 3.0,
+          toleranceRad: 0.08,
+          force: true,
+          requireServerSync: true
         });
       } else if (options.aimPoint) {
-        aim = this.aimer.stepTowardsPoint(options.aimPoint, { speedMultiplier: 2.1, toleranceRad: 0.25 });
+        aim = this.aimer.stepTowardsPoint(options.aimPoint, {
+          speedMultiplier: 2.8,
+          toleranceRad: 0.12,
+          force: true,
+          requireServerSync: true
+        });
       } else {
         const pitch = options.pitchOverride !== undefined ? options.pitchOverride : -Math.PI / 2;
-        aim = this.aimer.stepTowardsAngles(this.bot.entity.yaw, pitch, { speedMultiplier: 2.1, toleranceRad: 0.25 });
+        aim = this.aimer.stepTowardsAngles(this.bot.entity.yaw, pitch, {
+          speedMultiplier: 2.8,
+          toleranceRad: 0.12,
+          force: true,
+          requireServerSync: true
+        });
       }
     }
 
@@ -176,15 +253,9 @@ class WaterBucketController {
       return true;
     }
 
-    // Use activateItem (buckets are instant use_item raycast in vanilla; if floorBlock exists on Spigot/Paper,
-    // placeBlock on floorBlock top face ALSO dispatches block_place into the cobweb voxel!)
-    if (floorBlock && kind === 'cobweb' && typeof this.bot.placeBlock === 'function') {
-      Promise.resolve(this.bot.placeBlock(floorBlock, new Vec3(0, 1, 0))).catch(() => {
-        if (typeof this.bot.activateItem === 'function') {
-          try { this.bot.activateItem(false); } catch (_) {}
-        }
-      });
-    } else if (typeof this.bot.activateItem === 'function') {
+    // Buckets in Minecraft use `use_item` (`activateItem(false)`) which server-side raycasts along the
+    // server-synced look vector. Do NOT call `bot.placeBlock` (it waits 5s for blockUpdate on Paper/Vanilla!).
+    if (typeof this.bot.activateItem === 'function') {
       this.bot.activateItem(false);
     }
 

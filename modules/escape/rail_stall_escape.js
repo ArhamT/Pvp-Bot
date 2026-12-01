@@ -181,15 +181,17 @@ const railStallEscapeMethods = {
       if (Math.abs(dx) > 0.25 && Math.abs(dz) > 0.25) {
         const cxCol = inspectColumnStep(this.bot, base.x + Math.sign(dx) * 0.85, base.y, base.z);
         const czCol = inspectColumnStep(this.bot, base.x, base.y, base.z + Math.sign(dz) * 0.85);
-        if ((cxCol.blocked || cxCol.needsJump) && (czCol.blocked || czCol.needsJump)) {
+        const cxBlocked = cxCol.blocked || (cxCol.needsJump && !allowStepUp);
+        const czBlocked = czCol.blocked || (czCol.needsJump && !allowStepUp);
+        if (cxBlocked && czBlocked) {
           continue;
         }
       }
 
-      // Shoulder edge clearance at 0.8b so the chosen detour doesn't clip a block corner
-      const lShoulder = inspectColumnStep(this.bot, base.x + dx * 0.8 - rx * 0.32, base.y, base.z + dz * 0.8 - rz * 0.32);
-      const rShoulder = inspectColumnStep(this.bot, base.x + dx * 0.8 + rx * 0.32, base.y, base.z + dz * 0.8 + rz * 0.32);
-      if (lShoulder.blocked || rShoulder.blocked) {
+      // Shoulder edge clearance at 0.26b (avoids falsely rejecting parallel wall-slides when 0.30b from wall)
+      const lShoulder = inspectColumnStep(this.bot, base.x + dx * 0.8 - rx * 0.26, base.y, base.z + dz * 0.8 - rz * 0.26);
+      const rShoulder = inspectColumnStep(this.bot, base.x + dx * 0.8 + rx * 0.26, base.y, base.z + dz * 0.8 + rz * 0.26);
+      if (lShoulder.blocked && rShoulder.blocked) {
         continue;
       }
       if (lShoulder.needsJump || rShoulder.needsJump) {
@@ -200,6 +202,7 @@ const railStallEscapeMethods = {
       const dists = [0.6, 1.2, 2.0, 2.8];
       let missingFloorAtMid = false;
       let recoveredFloorAfterGap = false;
+      let clearDist = 0;
 
       for (const dist of dists) {
         const sx = base.x + dx * dist;
@@ -210,14 +213,16 @@ const railStallEscapeMethods = {
 
         const col = inspectColumnStep(this.bot, sx, base.y, sz);
         if (col.blocked || (col.needsJump && !allowStepUp)) {
-          blocked = true;
+          if (clearDist < 1.2) {
+            blocked = true;
+          }
           break;
         }
         if (col.hasHazard) {
           probe.x = bx; probe.y = by; probe.z = bz;
           const fb = this.bot.blockAt(probe);
           if (fb && fb.name === 'cobweb') {
-            blocked = true;
+            if (clearDist < 1.2) blocked = true;
             break;
           }
           hasLava = true;
@@ -245,17 +250,19 @@ const railStallEscapeMethods = {
             missingFloorAtMid = true;
             needsJump = true;
           } else {
-            allStepsHaveFloor = false;
+            if (clearDist < 1.2) allStepsHaveFloor = false;
             break;
           }
         } else if (missingFloorAtMid && dist >= 2.0) {
           recoveredFloorAfterGap = true;
         }
+        clearDist = dist;
       }
 
-      if (blocked || !allStepsHaveFloor || (missingFloorAtMid && !recoveredFloorAfterGap)) continue;
+      if (blocked || !allStepsHaveFloor || clearDist < 1.2 || (missingFloorAtMid && !recoveredFloorAfterGap)) continue;
 
-      let score = (hasLava ? -50 : 20) - (needsJump ? 1.2 : 0) - (missingFloorAtMid ? 1.5 : 0);
+      let score = (hasLava ? -50 : 20) + clearDist * 2.5 - (needsJump ? 1.2 : 0) - (missingFloorAtMid ? 1.5 : 0);
+      if (lShoulder.blocked || rShoulder.blocked) score -= 2.5;
       if (avoidPos) {
         const ex = base.x + dx * 2.4 - avoidPos.x;
         const ez = base.z + dz * 2.4 - avoidPos.z;
@@ -384,6 +391,31 @@ const railStallEscapeMethods = {
         return this._tickPillarOut();
       }
       this.detourTicks--;
+
+      // 3D A* LocalNavigator unstick route (cleanly jumps over 1-high blocks & walks around walls/cobwebs!)
+      if (this._stallNavActive && this.localNav) {
+        const navGoal = (target && target.isValid && target.position) ? target.position : null;
+        const movedFromOrigin = (this._stallOrigin && this.bot.entity && this.bot.entity.position)
+          ? this.bot.entity.position.distanceTo(this._stallOrigin)
+          : 0;
+        const reachedGoal = Boolean(navGoal && this.bot.entity.position.distanceTo(navGoal) <= 2.2);
+        if (this.detourTicks <= 0 || !navGoal || reachedGoal || (movedFromOrigin >= 2.6 && !this.bot.entity.isCollidedHorizontally)) {
+          this._stallNavActive = false;
+          this._stallOrigin = null;
+          this.localNav.reset();
+          this._setActiveMode('IDLE');
+          return false;
+        }
+        if (this.localNav.stepTowardsGoal(navGoal, { maxNodes: 180, maxRadius: 14, goalTolerance: 1.8, returnPartial: true })) {
+          return true;
+        }
+        this._stallNavActive = false;
+        this._stallOrigin = null;
+        this.localNav.reset();
+        this._setActiveMode('IDLE');
+        return false;
+      }
+
       if (this.detourTicks <= 0) {
         this._setActiveMode('IDLE');
         this.detourYaw = null;
@@ -515,6 +547,27 @@ const railStallEscapeMethods = {
     }
     const wallAvoidPos = wallCount > 0 ? new Vec3(wallSumX / wallCount, pos.y, wallSumZ / wallCount) : null;
     const preferPos = target && target.isValid && target.position ? target.position : null;
+
+    // First try 3D jump-aware A* LocalNavigator to route cleanly over 1-high blocks or around walls/cobwebs!
+    if (preferPos && this.localNav) {
+      const astarPath = this.localNav.computePath(preferPos, {
+        maxNodes: 180,
+        maxRadius: 14,
+        goalTolerance: 1.8,
+        returnPartial: true
+      });
+      if (astarPath && astarPath.length > 0) {
+        this.localNav.path = astarPath;
+        this.localNav.waypointIndex = 0;
+        this.localNav.lastGoalPos = preferPos.clone();
+        this.localNav.lastComputeAt = now;
+        this._stallNavActive = true;
+        this._stallOrigin = pos.clone();
+        this.detourTicks = 24;
+        this._setActiveMode('STALL_UNSTICK');
+        return this._tickStallUnstick(target, context);
+      }
+    }
 
     const exit = this._findBestEscapeYaw(wallAvoidPos, true, preferPos);
     if (exit && !exit.hasLava) {

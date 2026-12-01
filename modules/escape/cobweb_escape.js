@@ -27,7 +27,8 @@ const EXIT_ANGLES = [0, Math.PI / 4, -Math.PI / 4, Math.PI / 2, -Math.PI / 2, (3
  */
 const cobwebEscapeMethods = {
   /**
-   * Returns feet-level cobweb first, then head-level cobweb, then any hitbox corner cobweb.
+   * Returns feet-level cobweb first (checking center AND all ±0.305 hitbox corners),
+   * then head-level cobweb, then any hitbox corner cobweb.
    */
   _findPrioritizedCobwebBlock(fallbackBlock = null) {
     if (!this.bot || !this.bot.entity || !this.bot.entity.position || typeof this.bot.blockAt !== 'function') {
@@ -36,8 +37,20 @@ const cobwebEscapeMethods = {
     const pos = this.bot.entity.position;
     const feetBlock = this.bot.blockAt(pos.floored());
     if (feetBlock && feetBlock.name === 'cobweb') return feetBlock;
-    const headBlock = this.bot.blockAt(pos.floored().offset(0, 1, 0));
-    if (headBlock && headBlock.name === 'cobweb') return headBlock;
+
+    // Check ±0.305 feet corners first so edge-clipped cobwebs at feet level are targeted directly
+    const offsets = [-0.305, 0.305, 0];
+    for (const dy of [0.01, 0.9, 1.79]) {
+      const by = Math.floor(pos.y + dy);
+      for (const ox of offsets) {
+        const bx = Math.floor(pos.x + ox);
+        for (const oz of offsets) {
+          const bz = Math.floor(pos.z + oz);
+          const b = this.bot.blockAt(new Vec3(bx, by, bz));
+          if (b && b.name === 'cobweb') return b;
+        }
+      }
+    }
     return fallbackBlock || null;
   },
 

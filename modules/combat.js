@@ -15,6 +15,7 @@ const {
 const { getMeleeWeaponMetrics, pickBestMeleeWeapon } = require('./enchant_utils');
 const { executeAttributeSwapAttack, isMaceDuelContext } = require('./mace_elytra');
 const { hasClearRaySegment } = require('./placement_los');
+const { LocalNavigator } = require('./local_nav');
 
 const ATTACK_SPEED_OVERRIDES = {
   mace: 0.6,
@@ -115,8 +116,11 @@ class CombatModule {
     this.targetShieldDisabledUntil = 0;
     this.equipBusy = false;
 
-    // Pathfinder state tracking (only used when tall obstacles block direct approach)
+    // Pathfinder & 3D local A* detour state tracking (used whenever walls/cobwebs block direct approach)
+    this.localNav = new LocalNavigator(bot, aimer);
+    this.localNavHoldTicks = 0;
     this.usingPathfinder = false;
+    this.pathfinderHoldTicks = 0;
     this.lastPathGoalPos = null;
     this.pathfinderStuckTicks = 0;
     this.lastBotCheckPos = null;
@@ -972,8 +976,9 @@ class CombatModule {
   }
 
   /**
-   * Returns true if a 2-block-tall solid wall directly obstructs straight-line approach to `target`.
-   * Avoids invoking pathfinder on open/flat duel arenas where direct sprint-jump chasing is faster and never stalls.
+   * Returns true if a 2-block-tall solid wall, fence/pillar, or hazard (cobweb/lava/fire)
+   * directly obstructs straight-line approach (center + ±0.32b shoulders) to `target`.
+   * Avoids invoking pathfinder on open/flat duel arenas where direct sprint-jump chasing is faster.
    */
   _isDirectApproachBlockedByWall(target) {
     if (!this.bot.entity || !target || !target.position || typeof this.bot.blockAt !== 'function') {
@@ -987,10 +992,19 @@ class CombatModule {
 
     const nx = dx / len;
     const nz = dz / len;
-    for (const step of [1.2, 2.2, 3.2]) {
-      const col = inspectColumnStep(this.bot, pos.x + nx * step, pos.y, pos.z + nz * step);
-      if (col.blocked) {
-        return true;
+    // Perpendicular right vector for shoulder clearance
+    const rx = -nz;
+    const rz = nx;
+    const maxStep = Math.min(len - 0.35, 4.2);
+
+    for (let step = 0.55; step <= maxStep; step += 0.75) {
+      for (const lat of [0, -0.30, 0.30]) {
+        const sx = pos.x + nx * step + rx * lat;
+        const sz = pos.z + nz * step + rz * lat;
+        const col = inspectColumnStep(this.bot, sx, pos.y, sz);
+        if (col.blocked || col.hasHazard) {
+          return true;
+        }
       }
     }
     return false;
@@ -1001,6 +1015,11 @@ class CombatModule {
    * active WASD/sprint/jump controls owned by AerialModule, BurstModule, RangedModule, or SurvivalModule.
    */
   releaseControl() {
+    if (this.localNav) {
+      this.localNav.reset();
+    }
+    this.localNavHoldTicks = 0;
+    this.pathfinderHoldTicks = 0;
     if (this.usingPathfinder && this.bot.pathfinder) {
       this.bot.pathfinder.setGoal(null);
       this.usingPathfinder = false;
@@ -1078,19 +1097,52 @@ class CombatModule {
     //    axe shield-break swap / swap-back, or default hotbar Sword.
     this._updateWeaponForTarget(target);
 
-    // 2. Hand off to pathfinder when a 2+ block tall wall blocks direct approach to a target > 4.0b away
-    //    so the bot walks smoothly around walls/pillars instead of grinding against them (with 15-tick stuck fallback).
-    const pathfinderRange = 4.0;
+    // 2. Obstacle-aware routing when a wall, pillar, fence, or cobweb blocks direct approach:
+    //    - Primary: fast 3D jump-aware LocalNavigator (A*, <1ms, works at >= 2.2b, zero corner snagging!)
+    //    - Fallback: mineflayer-pathfinder for long-range (> 4.0b) complex terrain with hysteresis
     const nowMs = Date.now();
     const blockedByTallWall = this._isDirectApproachBlockedByWall(target);
 
+    if (blockedByTallWall && rawDist > 2.2) {
+      this.localNavHoldTicks = 5;
+    } else if (this.localNavHoldTicks > 0) {
+      this.localNavHoldTicks--;
+    }
+
+    if (rawDist > 2.2 && (blockedByTallWall || this.localNavHoldTicks > 0) && this.localNav) {
+      const localSteered = this.localNav.stepTowardsGoal(target.position, {
+        maxNodes: 180,
+        maxRadius: 14,
+        goalTolerance: 1.8,
+        returnPartial: true
+      });
+      if (localSteered) {
+        if (this.usingPathfinder && this.bot.pathfinder) {
+          this.bot.pathfinder.setGoal(null);
+          this.usingPathfinder = false;
+          this.lastPathGoalPos = null;
+        }
+        this.pathfinderStuckTicks = 0;
+        return;
+      }
+    } else if (this.localNav && this.localNav.isActive()) {
+      this.localNav.reset();
+    }
+
+    const pathfinderRange = 4.0;
+    if (blockedByTallWall && rawDist > pathfinderRange) {
+      this.pathfinderHoldTicks = 8;
+    } else if (this.pathfinderHoldTicks > 0) {
+      this.pathfinderHoldTicks--;
+    }
+
     if (
       rawDist > pathfinderRange &&
-      blockedByTallWall &&
+      (blockedByTallWall || this.pathfinderHoldTicks > 0) &&
       nowMs >= this.pathfinderDisabledUntil &&
       this.bot.pathfinder
     ) {
-      // Stuck detector: if pathfinder fails to move the bot for 15 ticks (~0.75s), fall back to direct chase
+      // Stuck detector: if pathfinder fails to move the bot for 20 ticks (~1.0s), fall back to direct chase
       if (this.lastBotCheckPos && pos.distanceTo(this.lastBotCheckPos) < 0.08) {
         this.pathfinderStuckTicks++;
       } else {
@@ -1098,12 +1150,13 @@ class CombatModule {
       }
       this.lastBotCheckPos = pos.clone();
 
-      if (this.pathfinderStuckTicks >= 15) {
+      if (this.pathfinderStuckTicks >= 20) {
         this.bot.pathfinder.setGoal(null);
         this.usingPathfinder = false;
+        this.pathfinderHoldTicks = 0;
         this.lastPathGoalPos = null;
         this.pathfinderStuckTicks = 0;
-        this.pathfinderDisabledUntil = nowMs + 4000;
+        this.pathfinderDisabledUntil = nowMs + 3500;
       } else {
         this.bot.setControlState('left', false);
         this.bot.setControlState('right', false);
@@ -1348,13 +1401,18 @@ class CombatModule {
         const sz = pos.z + fz * dist + rz * lane.lateral;
         const col = inspectColumnStep(this.bot, sx, pos.y, sz);
 
-        if (col.needsJump) {
+        if (col.hasHazard) {
+          // Treat cobweb/lava/fire on a forward or shoulder lane as a wall so combat steers around it!
+          if (lane.side === 0) centerBlocked2High = true;
+          if (lane.side < 0) leftBlocked2High = true;
+          if (lane.side > 0) rightBlocked2High = true;
+        } else if (col.needsJump) {
           needLedgeJump = true;
           if (dist <= 0.50) {
             if (lane.side < 0) leftEdgeSnag = true;
             if (lane.side > 0) rightEdgeSnag = true;
           }
-        } else if (col.blocked && dist <= 0.90) {
+        } else if (col.blocked && dist <= 1.25) {
           if (lane.side === 0) centerBlocked2High = true;
           if (lane.side < 0) leftBlocked2High = true;
           if (lane.side > 0) rightBlocked2High = true;
@@ -1396,18 +1454,17 @@ class CombatModule {
       }
     }
 
-    // Only jump on horizontal collision when NOT scraping a 2-high wall/barrier on front or side!
+    // Jump cleanly on horizontal collision whenever the forward step is a jumpable 1-high block (not a 2-high wall!)
     if (
       !needLedgeJump &&
       !centerBlocked2High &&
-      !leftBlocked2High &&
-      !rightBlocked2High &&
-      !sideLeftWall &&
-      !sideRightWall &&
+      !overheadSolid &&
+      !overheadCobweb &&
       this.bot.entity.isCollidedHorizontally
     ) {
-      const centerCol = inspectColumnStep(this.bot, pos.x + fx * 0.7, pos.y, pos.z + fz * 0.7);
-      if (!centerCol.blocked) {
+      const centerNear = inspectColumnStep(this.bot, pos.x + fx * 0.55, pos.y, pos.z + fz * 0.55);
+      const centerFar = inspectColumnStep(this.bot, pos.x + fx * 0.95, pos.y, pos.z + fz * 0.95);
+      if (centerNear.needsJump || centerFar.needsJump || (!centerNear.blocked && !centerFar.blocked && !sideLeftWall && !sideRightWall)) {
         needLedgeJump = true;
       }
     }

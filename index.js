@@ -276,6 +276,20 @@ class PvPBotController {
       movements.canOpenDoors = true;
       movements.maxDropDown = 4;
       movements.allowSprinting = true;
+      // Ensure mineflayer-pathfinder strictly avoids cobwebs and arena hazards
+      const blocksByName = bot.registry && bot.registry.blocksByName;
+      if (blocksByName && movements.blocksToAvoid) {
+        for (const hazardName of [
+          'cobweb', 'lava', 'flowing_lava', 'fire', 'soul_fire',
+          'cactus', 'sweet_berry_bush', 'magma_block', 'campfire',
+          'soul_campfire', 'powder_snow', 'wither_rose'
+        ]) {
+          const blk = blocksByName[hazardName];
+          if (blk && blk.id !== undefined) {
+            movements.blocksToAvoid.add(blk.id);
+          }
+        }
+      }
       bot.pathfinder.setMovements(movements);
 
       if (!this.initializedOnSpawn) {

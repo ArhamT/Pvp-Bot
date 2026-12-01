@@ -304,10 +304,12 @@ function sampleBodyHazards(bot) {
 
   const pos = bot.entity.position;
   const seen = new Set();
-  const offsets = [0, -0.29, 0.29];
+  // Minecraft player AABB is [x-0.3, x+0.3] x [y, y+1.8] x [z-0.3, z+0.3].
+  // Use ±0.305 and [0.01, 0.9, 1.79] so edge-clipping a cobweb/fire/lava is always detected on tick 1.
+  const offsets = [0, -0.305, 0.305];
   const probe = new Vec3(0, 0, 0);
 
-  for (const dy of [0.05, 0.9, 1.78]) {
+  for (const dy of [0.01, 0.9, 1.79]) {
     const by = Math.floor(pos.y + dy);
     for (const ox of offsets) {
       const bx = Math.floor(pos.x + ox);
@@ -342,10 +344,12 @@ function findOverlappingBlock(bot, predicate) {
   }
   const pos = bot.entity.position;
   const seen = new Set();
-  const offsets = [0, -0.29, 0.29];
+  // Minecraft player AABB is [x-0.3, x+0.3] x [y, y+1.8] x [z-0.3, z+0.3].
+  // Use ±0.305 and [0.01, 0.9, 1.79] so edge-clipping a cobweb/fire/lava is always detected on tick 1.
+  const offsets = [0, -0.305, 0.305];
   const probe = new Vec3(0, 0, 0);
 
-  for (const dy of [0.05, 0.9, 1.78]) {
+  for (const dy of [0.01, 0.9, 1.79]) {
     const by = Math.floor(pos.y + dy);
     for (const ox of offsets) {
       const bx = Math.floor(pos.x + ox);
