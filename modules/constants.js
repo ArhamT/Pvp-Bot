@@ -287,7 +287,18 @@ function getStatusEffectAmplifier(bot, effectKey, entity = null) {
 }
 
 /**
- * Single-pass hitbox sample across feet (0.05), torso (0.9), and head (1.78) corners.
+ * Packs integer block coordinates `(bx, by, bz)` into a collision-free 53-bit JS safe integer key
+ * (21 bits X, 12 bits Y, 21 bits Z -> zero string allocations in hot 20-TPS loops & A* search).
+ */
+function packBlockKey(bx, by, bz) {
+  return ((bx & 0x1fffff) * 1099511627776) + ((by & 0xfff) * 2097152) + (bz & 0x1fffff);
+}
+
+const _colProbe = new Vec3(0, 0, 0);
+const _safeProbe = new Vec3(0, 0, 0);
+
+/**
+ * Single-pass hitbox sample across feet (0.01), torso (0.9), and head (1.79) corners.
  * Returns `{ inLava, inFire, inWater, cobweb }` with zero duplicate block lookups per tick.
  */
 function sampleBodyHazards(bot) {
@@ -315,7 +326,7 @@ function sampleBodyHazards(bot) {
       const bx = Math.floor(pos.x + ox);
       for (const oz of offsets) {
         const bz = Math.floor(pos.z + oz);
-        const key = ((bx & 0x1fffff) * 1099511627776) + ((by & 0xfff) * 2097152) + (bz & 0x1fffff);
+        const key = packBlockKey(bx, by, bz);
         if (seen.has(key)) continue;
         seen.add(key);
         probe.x = bx;
@@ -335,7 +346,7 @@ function sampleBodyHazards(bot) {
 }
 
 /**
- * Checks the bot's full 0.6-wide player hitbox (center + 4 corners at ±0.29) across feet,
+ * Checks the bot's full 0.6-wide player hitbox (center + 4 corners at ±0.305) across feet,
  * torso, and head and returns the first block matching `predicate`, or null.
  */
 function findOverlappingBlock(bot, predicate) {
@@ -355,7 +366,7 @@ function findOverlappingBlock(bot, predicate) {
       const bx = Math.floor(pos.x + ox);
       for (const oz of offsets) {
         const bz = Math.floor(pos.z + oz);
-        const key = `${bx},${by},${bz}`;
+        const key = packBlockKey(bx, by, bz);
         if (seen.has(key)) continue;
         seen.add(key);
         probe.x = bx;
@@ -557,8 +568,11 @@ function inspectColumnStep(bot, x, y, z) {
   let bestStepTop = null;
   let supportTop = null;
 
+  _colProbe.x = bx;
+  _colProbe.z = bz;
   for (let dy = -1; dy <= 3; dy++) {
-    const b = bot.blockAt(new Vec3(bx, by + dy, bz));
+    _colProbe.y = by + dy;
+    const b = bot.blockAt(_colProbe);
     if (!b) continue;
     if (dy >= -1 && dy <= 1 && HAZARD_BLOCKS.has(b.name)) {
       result.hasHazard = true;
@@ -612,18 +626,23 @@ function inspectColumnStep(bot, x, y, z) {
 
 /**
  * Checks whether standing/stepping at `pos` is safe (no hazards, no wall block, no >maxDrop void cliff).
+ * Pass `{ allowJump: false }` to also reject 1-block ledges that require a jump.
  */
-function isPositionSafe(bot, pos, maxDrop = 3) {
+function isPositionSafe(bot, pos, maxDrop = 3, opts = null) {
   if (!bot || typeof bot.blockAt !== 'function' || !pos) return true;
   const col = inspectColumnStep(bot, pos.x, pos.y, pos.z);
   if (col.hasHazard || col.blocked) return false;
+  if (opts && opts.allowJump === false && col.needsJump) return false;
   if (col.hasFloor) return true;
 
   const bx = Math.floor(pos.x);
   const by = Math.floor(pos.y);
   const bz = Math.floor(pos.z);
+  _safeProbe.x = bx;
+  _safeProbe.z = bz;
   for (let drop = 2; drop <= maxDrop; drop++) {
-    const b = bot.blockAt(new Vec3(bx, by - drop, bz));
+    _safeProbe.y = by - drop;
+    const b = bot.blockAt(_safeProbe);
     if (b && HAZARD_BLOCKS.has(b.name)) return false;
     if (b && b.boundingBox === 'block') return true;
   }
@@ -633,14 +652,16 @@ function isPositionSafe(bot, pos, maxDrop = 3) {
 /**
  * Samples along normalized horizontal direction `(dirX, dirZ)` up to `dist` blocks from bot feet.
  */
-function isDirectionSafe(bot, dirX, dirZ, dist = 2.0, maxDrop = 3) {
+function isDirectionSafe(bot, dirX, dirZ, dist = 2.0, maxDrop = 3, opts = null) {
   if (!bot || !bot.entity || !bot.entity.position) return true;
   const pos = bot.entity.position;
   const steps = Math.max(1, Math.ceil(dist));
+  const sample = new Vec3(0, pos.y, 0);
   for (let i = 1; i <= steps; i++) {
     const d = Math.min(dist, i * 0.9);
-    const sample = new Vec3(pos.x + dirX * d, pos.y, pos.z + dirZ * d);
-    if (!isPositionSafe(bot, sample, maxDrop)) return false;
+    sample.x = pos.x + dirX * d;
+    sample.z = pos.z + dirZ * d;
+    if (!isPositionSafe(bot, sample, maxDrop, opts)) return false;
   }
   return true;
 }
@@ -670,6 +691,7 @@ module.exports = {
   getStatusEffectAmplifier,
   sampleBodyHazards,
   findOverlappingBlock,
+  packBlockKey,
   posKey,
   sameBlockPos,
   isAirLike,

@@ -10,7 +10,8 @@ const {
   isSpearItem,
   getItemMetadataText,
   findOverlappingBlock,
-  inspectColumnStep
+  inspectColumnStep,
+  isPositionSafe
 } = require('./constants');
 const { getMeleeWeaponMetrics, pickBestMeleeWeapon } = require('./enchant_utils');
 const { executeAttributeSwapAttack, isMaceDuelContext } = require('./mace_elytra');
@@ -924,24 +925,7 @@ class CombatModule {
 
     const stepX = -Math.sin(sideYaw) * 1.1;
     const stepZ = -Math.cos(sideYaw) * 1.1;
-
-    const targetPos = pos.offset(stepX, 0, stepZ);
-    const feetBlock = this.bot.blockAt(targetPos);
-    const headBlock = this.bot.blockAt(targetPos.offset(0, 1, 0));
-    const below1 = this.bot.blockAt(targetPos.offset(0, -1, 0));
-    const below2 = this.bot.blockAt(targetPos.offset(0, -2, 0));
-
-    const col = inspectColumnStep(this.bot, targetPos.x, pos.y, targetPos.z);
-    const blocked = col.blocked || col.needsJump ||
-      (feetBlock && feetBlock.name === 'cobweb') ||
-      (headBlock && headBlock.name === 'cobweb');
-    const dangerousDrop = !col.hasFloor &&
-      (!below1 || below1.boundingBox !== 'block') &&
-      (!below2 || below2.boundingBox !== 'block');
-    const hazard = (feetBlock && (feetBlock.name.includes('lava') || feetBlock.name.includes('fire'))) ||
-      (below1 && (below1.name.includes('lava') || below1.name.includes('fire')));
-
-    return !blocked && !dangerousDrop && !hazard;
+    return isPositionSafe(this.bot, pos.offset(stepX, 0, stepZ), 2, { allowJump: false });
   }
 
   /**
@@ -955,24 +939,8 @@ class CombatModule {
     }
 
     const yaw = this.bot.entity.yaw;
-    const backX = Math.sin(yaw) * 1.0;
-    const backZ = Math.cos(yaw) * 1.0;
-
     const pos = this.bot.entity.position;
-    const targetPos = pos.offset(backX, 0, backZ);
-    const feetBlock = this.bot.blockAt(targetPos);
-    const below1 = this.bot.blockAt(targetPos.offset(0, -1, 0));
-    const below2 = this.bot.blockAt(targetPos.offset(0, -2, 0));
-
-    const col = inspectColumnStep(this.bot, targetPos.x, pos.y, targetPos.z);
-    const blocked = col.blocked || col.needsJump || (feetBlock && feetBlock.name === 'cobweb');
-    const dangerousDrop = !col.hasFloor &&
-      (!below1 || below1.boundingBox !== 'block') &&
-      (!below2 || below2.boundingBox !== 'block');
-    const hazard = (feetBlock && (feetBlock.name.includes('lava') || feetBlock.name.includes('fire'))) ||
-      (below1 && (below1.name.includes('lava') || below1.name.includes('fire')));
-
-    return !blocked && !dangerousDrop && !hazard;
+    return isPositionSafe(this.bot, pos.offset(Math.sin(yaw), 0, Math.cos(yaw)), 2, { allowJump: false });
   }
 
   /**
@@ -1426,11 +1394,14 @@ class CombatModule {
     const sideLeftWall = Boolean(sideLeftCol.blocked || sideLeftCol.needsJump);
     const sideRightWall = Boolean(sideRightCol.blocked || sideRightCol.needsJump);
 
-    // Detect 3-block-high cobweb or solid low ceiling directly above the bot's footprint
+    // Detect 3-block-high cobweb or solid low ceiling directly above the bot's footprint (reusable probe)
     const aboveY = Math.floor(pos.y) + 2;
-    for (const ox of [0, -0.29, 0.29]) {
-      for (const oz of [0, -0.29, 0.29]) {
-        const above = this.bot.blockAt(new Vec3(Math.floor(pos.x + ox), aboveY, Math.floor(pos.z + oz)));
+    const aboveProbe = new Vec3(0, aboveY, 0);
+    for (const ox of [0, -0.30, 0.30]) {
+      aboveProbe.x = Math.floor(pos.x + ox);
+      for (const oz of [0, -0.30, 0.30]) {
+        aboveProbe.z = Math.floor(pos.z + oz);
+        const above = this.bot.blockAt(aboveProbe);
         if (above && above.name === 'cobweb') {
           overheadCobweb = true;
         } else if (above && above.boundingBox === 'block') {

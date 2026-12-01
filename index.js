@@ -1176,9 +1176,18 @@ class PvPBotController {
         this.bot.pathfinder.setGoal(null);
         this._lastLootGoalKey = null;
       }
+      if (
+        dist > 1.25 &&
+        this.escape &&
+        this.escape.localNav &&
+        this.escape.localNav.stepTowardsGoal(loot.position, { maxNodes: 96, maxRadius: 8, goalTolerance: 1.0 })
+      ) {
+        return;
+      }
       const aimStatus = this.aimer.stepTowardsPoint(loot.position);
       this.bot.setControlState('forward', aimStatus.yawErrorDeg < 45);
       this.bot.setControlState('sprint', false);
+      this.bot.setControlState('jump', Boolean(this.bot.entity.isCollidedHorizontally && this.bot.entity.onGround));
     }
   }
 

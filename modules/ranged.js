@@ -10,7 +10,7 @@ const {
   PEARL_DRAG,
   getItemMetadataText,
   findOverlappingBlock,
-  inspectColumnStep
+  isPositionSafe: isPositionSafeConst
 } = require('./constants');
 const { canSeeBlockFace } = require('./placement_los');
 
@@ -1155,45 +1155,8 @@ class RangedModule {
    */
   isPositionSafe(pos) {
     if (!this.bot || !pos) return false;
-
-    const feetBlock = this.bot.blockAt(pos);
-    const headBlock = this.bot.blockAt(pos.offset(0, 1, 0));
-
-    // Check immediate hazardous blocks (lava, fire, cobweb)
-    if (feetBlock && this.isHazardBlock(feetBlock)) {
-      return false;
-    }
-    if (headBlock && this.isHazardBlock(headBlock)) {
-      return false;
-    }
-
-    // Use true collision height so walking across slabs, trapdoors, stairs, carpets, and paths
-    // (auto-step <= 0.6b) is walkable and floating slab bridges count as solid floor support.
-    const col = inspectColumnStep(this.bot, pos.x, pos.y, pos.z);
-    if (col.blocked || col.needsJump) {
-      return false;
-    }
-
-    // Column check below feet for lava/fire/cobweb floor and void edges / dangerous cliffs
     const maxDrop = this.rangedCfg.maxSafeDropBlocks || 3;
-    let foundSolidFloor = col.hasFloor;
-
-    for (let depth = 1; depth <= maxDrop + 1; depth++) {
-      const below = this.bot.blockAt(pos.offset(0, -depth, 0));
-      if (!below) continue;
-
-      if (this.isHazardBlock(below)) {
-        return false; // Stepping over lava, fire, magma, or cobweb pit
-      }
-      if (below.boundingBox === 'block') {
-        if (depth <= maxDrop) {
-          foundSolidFloor = true;
-        }
-        break;
-      }
-    }
-
-    return foundSolidFloor;
+    return isPositionSafeConst(this.bot, pos, maxDrop, { allowJump: false });
   }
 
   /**
@@ -1205,11 +1168,11 @@ class RangedModule {
     const base = this.bot.entity.position;
     const dx = -Math.sin(yawRad);
     const dz = -Math.cos(yawRad);
-
-    const nearPos = base.offset(dx * (stepDist * 0.55), 0, dz * (stepDist * 0.55));
-    const farPos = base.offset(dx * stepDist, 0, dz * stepDist);
-
-    return this.isPositionSafe(nearPos) && this.isPositionSafe(farPos);
+    const probe = new Vec3(base.x + dx * (stepDist * 0.55), base.y, base.z + dz * (stepDist * 0.55));
+    if (!this.isPositionSafe(probe)) return false;
+    probe.x = base.x + dx * stepDist;
+    probe.z = base.z + dz * stepDist;
+    return this.isPositionSafe(probe);
   }
 
   /**

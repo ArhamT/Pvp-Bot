@@ -8,7 +8,8 @@ const {
   AXE_PRIORITY,
   isSpearItem,
   clearMovementControls,
-  inspectColumnStep
+  inspectColumnStep,
+  isPositionSafe
 } = require('../constants');
 const { canSeeBlockFace } = require('../placement_los');
 const {
@@ -424,29 +425,14 @@ const kitManagerMethods = {
     this._moveAwayWalk(target);
   },
 
-  _isYawWalkable(yaw) {
+  _isYawWalkable(yaw, allowJump = false) {
     if (!this.bot || !this.bot.entity || !this.bot.entity.position || typeof this.bot.blockAt !== 'function') {
       return true;
     }
     const pos = this.bot.entity.position;
     const fx = -Math.sin(yaw);
     const fz = -Math.cos(yaw);
-    const sx = pos.x + fx * 1.1;
-    const sz = pos.z + fz * 1.1;
-    const col = inspectColumnStep(this.bot, sx, pos.y, sz);
-    if (col.blocked || col.needsJump) return false;
-    const fBlock = this.bot.blockAt(new Vec3(Math.floor(sx), Math.floor(pos.y), Math.floor(sz)));
-    if (fBlock && (fBlock.name.includes('lava') || fBlock.name.includes('fire') || fBlock.name === 'cobweb')) {
-      return false;
-    }
-    if (!col.hasFloor) {
-      const below1 = this.bot.blockAt(new Vec3(Math.floor(sx), Math.floor(pos.y) - 1, Math.floor(sz)));
-      const below2 = this.bot.blockAt(new Vec3(Math.floor(sx), Math.floor(pos.y) - 2, Math.floor(sz)));
-      if ((!below1 || below1.boundingBox !== 'block') && (!below2 || below2.boundingBox !== 'block')) {
-        return false;
-      }
-    }
-    return true;
+    return isPositionSafe(this.bot, new Vec3(pos.x + fx * 1.1, pos.y, pos.z + fz * 1.1), 2, { allowJump });
   },
 
   /**
@@ -488,13 +474,15 @@ const kitManagerMethods = {
     for (let i = 0; i < fan.length; i++) {
       const off = fan[i] * sidePref;
       const cand = normalizeAngle(awayYaw + off);
-      if (!this._isYawWalkable(cand)) continue;
-      let score = 20 + Math.cos(off) * 18;
+      const flatOk = this._isYawWalkable(cand, false);
+      const jumpOk = !flatOk && this._isYawWalkable(cand, true);
+      if (!flatOk && !jumpOk) continue;
+      let score = (flatOk ? 20 : 15) + Math.cos(off) * 18;
       if (prevBad !== null) {
         const diffBad = Math.abs(normalizeAngle(cand - prevBad));
         score += diffBad < 0.75 ? -40 : diffBad * 6;
       }
-      if (!best || score > best.score) best = { yaw: cand, score };
+      if (!best || score > best.score) best = { yaw: cand, needsJump: jumpOk, score };
     }
 
     if (best) {
@@ -506,9 +494,9 @@ const kitManagerMethods = {
       if (isStuck || offFromAway > 0.35) {
         this._retreatDetourYaw = best.yaw;
         this._retreatDetourTicks = isStuck ? 20 : 14;
-        return { yaw: best.yaw, needsJump: false, detouring: true };
+        return { yaw: best.yaw, needsJump: Boolean(best.needsJump), detouring: true };
       }
-      return { yaw: best.yaw, needsJump: false, detouring: false };
+      return { yaw: best.yaw, needsJump: Boolean(best.needsJump), detouring: false };
     }
 
     const fallback = normalizeAngle(awayYaw + sidePref * (Math.PI * 0.75));

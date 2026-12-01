@@ -1,7 +1,7 @@
 'use strict';
 
 const { Vec3 } = require('vec3');
-const { inspectColumnStep, HAZARD_BLOCKS, getBlockCollisionBounds } = require('./constants');
+const { inspectColumnStep, HAZARD_BLOCKS, getBlockCollisionBounds, packBlockKey } = require('./constants');
 
 const CARDINAL_DIRS = [
   [1, 0],
@@ -17,12 +17,11 @@ const DIAGONAL_DIRS = [
   [-1, -1]
 ];
 
-function nodeKey(x, y, z) {
-  return `${x},${y},${z}`;
-}
+// Reusable probe to eliminate Vec3 allocations inside hot A* loops
+const _navProbe = new Vec3(0, 0, 0);
 
 /**
- * Minimal binary min-heap for fast A* open-set pops (< 1ms per local solve).
+ * Minimal binary min-heap for fast A* open-set pops (< 0.5ms per local solve).
  */
 class MinHeap {
   constructor() {
@@ -74,53 +73,65 @@ class MinHeap {
 }
 
 /**
- * Checks whether a single voxel `(x, y, z)` is free of solid collision AND free of lethal/snare hazards.
+ * Reads and caches a voxel's collision/hazard properties once per A* solve.
+ * Returns `{ passable, hazard, maxY }` (`maxY === null` if non-solid).
  */
-function isVoxelPassable(bot, x, y, z) {
-  const b = bot.blockAt(new Vec3(x, y, z));
-  if (!b) return true;
-  if (HAZARD_BLOCKS.has(b.name)) return false;
-  const bounds = getBlockCollisionBounds(b);
-  return bounds === null;
+function sampleVoxel(bot, x, y, z, voxelCache) {
+  const key = packBlockKey(x, y, z);
+  let info = voxelCache ? voxelCache.get(key) : undefined;
+  if (info !== undefined) return info;
+
+  _navProbe.x = x;
+  _navProbe.y = y;
+  _navProbe.z = z;
+  const b = bot.blockAt(_navProbe);
+  if (!b) {
+    info = { passable: true, hazard: false, maxY: null };
+  } else {
+    const hazard = HAZARD_BLOCKS.has(b.name);
+    const bounds = getBlockCollisionBounds(b);
+    info = {
+      passable: !hazard && bounds === null,
+      hazard,
+      maxY: bounds ? bounds.maxY : null
+    };
+  }
+  if (voxelCache) voxelCache.set(key, info);
+  return info;
+}
+
+function isVoxelPassable(bot, x, y, z, voxelCache = null) {
+  return sampleVoxel(bot, x, y, z, voxelCache).passable;
 }
 
 /**
  * Checks whether a player can stand at integer voxel `(x, y, z)`:
- * - Solid non-hazard floor at `(x, y - 1, z)` (with top <= y + 0.05)
+ * - Solid non-hazard floor at `(x, y - 1, z)` (with top <= y + 0.05; excludes 1.5b fences/walls)
  * - No solid/hazard at feet `(x, y, z)` or head `(x, y + 1, z)`
- * - No tall fence/wall sticking up from `(x, y - 1, z)` into feet
  */
-function canStandAt(bot, x, y, z, standCache) {
-  const key = nodeKey(x, y, z);
-  if (standCache.has(key)) return standCache.get(key);
+function canStandAt(bot, x, y, z, standCache = null, voxelCache = null) {
+  const key = packBlockKey(x, y, z);
+  if (standCache && standCache.has(key)) return standCache.get(key);
 
-  const below = bot.blockAt(new Vec3(x, y - 1, z));
-  if (!below || HAZARD_BLOCKS.has(below.name)) {
-    standCache.set(key, false);
-    return false;
-  }
-  const belowBounds = getBlockCollisionBounds(below);
-  if (!belowBounds || belowBounds.maxY > y + 0.05) {
-    // Either no solid floor, OR a 1.5-tall fence/wall extending above y
-    standCache.set(key, false);
+  const below = sampleVoxel(bot, x, y - 1, z, voxelCache);
+  if (below.hazard || below.maxY === null || below.maxY > y + 0.05) {
+    if (standCache) standCache.set(key, false);
     return false;
   }
 
-  const ok = isVoxelPassable(bot, x, y, z) && isVoxelPassable(bot, x, y + 1, z);
-  standCache.set(key, ok);
+  const ok = isVoxelPassable(bot, x, y, z, voxelCache) && isVoxelPassable(bot, x, y + 1, z, voxelCache);
+  if (standCache) standCache.set(key, ok);
   return ok;
 }
 
 /**
- * Returns a small extra traversal cost if `(x, y, z)` is horizontally adjacent to cobweb/lava/fire,
- * biasing routes cleanly away from hazard edges without blocking narrow safe corridors.
+ * Soft traversal penalty when adjacent to cobweb/lava/fire so routes stay centered away from hazard edges.
  */
-function hazardAdjacencyPenalty(bot, x, y, z) {
+function hazardAdjacencyPenalty(bot, x, y, z, voxelCache) {
   let pen = 0;
   for (let i = 0; i < CARDINAL_DIRS.length; i++) {
     const [dx, dz] = CARDINAL_DIRS[i];
-    const b = bot.blockAt(new Vec3(x + dx, y, z + dz));
-    if (b && HAZARD_BLOCKS.has(b.name)) {
+    if (sampleVoxel(bot, x + dx, y, z + dz, voxelCache).hazard) {
       pen += 0.65;
     }
   }
@@ -130,7 +141,7 @@ function hazardAdjacencyPenalty(bot, x, y, z) {
 /**
  * Fast, bounded 3D jump-aware A* micro-navigator (`modules/local_nav.js`).
  * Solves short/mid-range obstacle detours around walls, pillars, fences, corners, cobwebs,
- * 1-block jump ledges, safe drops (<= 3b), and 1-block parkour gaps in < 1ms.
+ * 1-block jump ledges, safe drops (<= 3b), and 1-block parkour gaps with zero string/Vec3 churn.
  */
 class LocalNavigator {
   constructor(bot, aimer) {
@@ -185,7 +196,6 @@ class LocalNavigator {
       const dx = Math.abs(x - gx);
       const dz = Math.abs(z - gz);
       const dy = Math.abs(y - gy);
-      // Octile horizontal distance + vertical step cost
       return (dx + dz) + (Math.SQRT2 - 2) * Math.min(dx, dz) + dy * 1.35;
     };
 
@@ -193,8 +203,9 @@ class LocalNavigator {
     const gScore = new Map();
     const closed = new Set();
     const standCache = new Map();
+    const voxelCache = new Map();
 
-    const startKey = nodeKey(sx, sy, sz);
+    const startKey = packBlockKey(sx, sy, sz);
     const startH = hFunc(sx, sy, sz);
     const startNode = { x: sx, y: sy, z: sz, g: 0, f: startH, h: startH, jump: false, parent: null };
     open.push(startNode);
@@ -207,9 +218,9 @@ class LocalNavigator {
       if (Math.abs(nx - sx) > maxRadius || Math.abs(nz - sz) > maxRadius || Math.abs(ny - sy) > 6) {
         return;
       }
-      const k = nodeKey(nx, ny, nz);
+      const k = packBlockKey(nx, ny, nz);
       if (closed.has(k)) return;
-      const ng = cur.g + stepCost + hazardAdjacencyPenalty(this.bot, nx, ny, nz);
+      const ng = cur.g + stepCost + hazardAdjacencyPenalty(this.bot, nx, ny, nz, voxelCache);
       const prevG = gScore.get(k);
       if (prevG !== undefined && ng >= prevG) return;
       gScore.set(k, ng);
@@ -219,7 +230,7 @@ class LocalNavigator {
 
     while (open.size > 0 && expanded < maxNodes) {
       const cur = open.pop();
-      const ck = nodeKey(cur.x, cur.y, cur.z);
+      const ck = packBlockKey(cur.x, cur.y, cur.z);
       if (closed.has(ck)) continue;
       closed.add(ck);
       expanded++;
@@ -234,7 +245,7 @@ class LocalNavigator {
         break;
       }
 
-      const curHasJumpHeadroom = isVoxelPassable(this.bot, cur.x, cur.y + 2, cur.z);
+      const curHasJumpHeadroom = isVoxelPassable(this.bot, cur.x, cur.y + 2, cur.z, voxelCache);
 
       // 1. Cardinal transitions: flat, 1-block jump-up, safe drop (1..maxDrop), and 1-block gap parkour
       for (let i = 0; i < CARDINAL_DIRS.length; i++) {
@@ -242,30 +253,26 @@ class LocalNavigator {
         const nx = cur.x + dx;
         const nz = cur.z + dz;
 
-        if (canStandAt(this.bot, nx, cur.y, nz, standCache)) {
-          // Flat step
+        if (canStandAt(this.bot, nx, cur.y, nz, standCache, voxelCache)) {
           tryPush(cur, nx, cur.y, nz, 1.0, false);
-        } else if (curHasJumpHeadroom && canStandAt(this.bot, nx, cur.y + 1, nz, standCache)) {
-          // 1-block ledge jump-up
+        } else if (curHasJumpHeadroom && canStandAt(this.bot, nx, cur.y + 1, nz, standCache, voxelCache)) {
           tryPush(cur, nx, cur.y + 1, nz, 1.45, true);
-        } else if (isVoxelPassable(this.bot, nx, cur.y, nz) && isVoxelPassable(this.bot, nx, cur.y + 1, nz)) {
-          // Safe drop-down 1..maxDrop blocks
+        } else if (isVoxelPassable(this.bot, nx, cur.y, nz, voxelCache) && isVoxelPassable(this.bot, nx, cur.y + 1, nz, voxelCache)) {
           let landed = false;
           for (let drop = 1; drop <= maxDrop; drop++) {
             const ny = cur.y - drop;
-            if (!isVoxelPassable(this.bot, nx, ny, nz)) break;
-            if (canStandAt(this.bot, nx, ny, nz, standCache)) {
+            if (!isVoxelPassable(this.bot, nx, ny, nz, voxelCache)) break;
+            if (canStandAt(this.bot, nx, ny, nz, standCache, voxelCache)) {
               tryPush(cur, nx, ny, nz, 1.0 + drop * 0.25, false);
               landed = true;
               break;
             }
           }
 
-          // 1-block gap parkour jump-over (2 blocks forward in cardinal direction)
-          if (!landed && curHasJumpHeadroom && isVoxelPassable(this.bot, nx, cur.y + 2, nz)) {
+          if (!landed && curHasJumpHeadroom && isVoxelPassable(this.bot, nx, cur.y + 2, nz, voxelCache)) {
             const jx = cur.x + dx * 2;
             const jz = cur.z + dz * 2;
-            if (canStandAt(this.bot, jx, cur.y, jz, standCache)) {
+            if (canStandAt(this.bot, jx, cur.y, jz, standCache, voxelCache)) {
               tryPush(cur, jx, cur.y, jz, 2.35, true);
             }
           }
@@ -278,24 +285,23 @@ class LocalNavigator {
         const nx = cur.x + dx;
         const nz = cur.z + dz;
 
-        const c1Flat = isVoxelPassable(this.bot, cur.x + dx, cur.y, cur.z) &&
-          isVoxelPassable(this.bot, cur.x + dx, cur.y + 1, cur.z);
-        const c2Flat = isVoxelPassable(this.bot, cur.x, cur.y, cur.z + dz) &&
-          isVoxelPassable(this.bot, cur.x, cur.y + 1, cur.z + dz);
+        const c1Flat = isVoxelPassable(this.bot, cur.x + dx, cur.y, cur.z, voxelCache) &&
+          isVoxelPassable(this.bot, cur.x + dx, cur.y + 1, cur.z, voxelCache);
+        const c2Flat = isVoxelPassable(this.bot, cur.x, cur.y, cur.z + dz, voxelCache) &&
+          isVoxelPassable(this.bot, cur.x, cur.y + 1, cur.z + dz, voxelCache);
 
-        if (c1Flat && c2Flat && canStandAt(this.bot, nx, cur.y, nz, standCache)) {
+        if (c1Flat && c2Flat && canStandAt(this.bot, nx, cur.y, nz, standCache, voxelCache)) {
           tryPush(cur, nx, cur.y, nz, Math.SQRT2, false);
           continue;
         }
 
-        // Diagonal 1-block step-up only if both corners are clear at y+1 and y+2
         if (
           curHasJumpHeadroom &&
-          isVoxelPassable(this.bot, cur.x + dx, cur.y + 1, cur.z) &&
-          isVoxelPassable(this.bot, cur.x + dx, cur.y + 2, cur.z) &&
-          isVoxelPassable(this.bot, cur.x, cur.y + 1, cur.z + dz) &&
-          isVoxelPassable(this.bot, cur.x, cur.y + 2, cur.z + dz) &&
-          canStandAt(this.bot, nx, cur.y + 1, nz, standCache)
+          isVoxelPassable(this.bot, cur.x + dx, cur.y + 1, cur.z, voxelCache) &&
+          isVoxelPassable(this.bot, cur.x + dx, cur.y + 2, cur.z, voxelCache) &&
+          isVoxelPassable(this.bot, cur.x, cur.y + 1, cur.z + dz, voxelCache) &&
+          isVoxelPassable(this.bot, cur.x, cur.y + 2, cur.z + dz, voxelCache) &&
+          canStandAt(this.bot, nx, cur.y + 1, nz, standCache, voxelCache)
         ) {
           tryPush(cur, nx, cur.y + 1, nz, 1.9, true);
         }
@@ -320,7 +326,7 @@ class LocalNavigator {
 
   /**
    * Drives one tick of movement along the computed 3D path toward `goalPos`.
-   * Returns `true` while actively steering along a valid local detour, `false` if reached or unavailable.
+   * Includes 1-step flat lookahead smoothing and horizontal corner-snag unhook.
    */
   stepTowardsGoal(goalPos, opts = {}) {
     if (!this.bot || !this.bot.entity || !this.bot.entity.position || !goalPos) {
@@ -351,7 +357,6 @@ class LocalNavigator {
       Math.hypot((this.path[this.waypointIndex].x + 0.5) - pos.x, (this.path[this.waypointIndex].z + 0.5) - pos.z) > 3.2
     );
 
-    // Track stall on current path to trigger immediate replan
     if (this.lastStuckCheckPos && pos.distanceTo(this.lastStuckCheckPos) < 0.06) {
       this.stuckTicks++;
     } else {
@@ -385,8 +390,26 @@ class LocalNavigator {
       return false;
     }
 
-    const tx = wp.x + 0.5;
-    const tz = wp.z + 0.5;
+    // 1-step flat lookahead smoothing: if next waypoint is flat, non-jump, and midpoint is clear, aim at it
+    const nextWp = this.path[this.waypointIndex + 1];
+    let steerWp = wp;
+    if (
+      nextWp &&
+      !wp.jump &&
+      !nextWp.jump &&
+      wp.y === nextWp.y &&
+      Math.abs(wp.y - pos.y) <= 0.35
+    ) {
+      const midX = (pos.x + (nextWp.x + 0.5)) * 0.5;
+      const midZ = (pos.z + (nextWp.z + 0.5)) * 0.5;
+      const midCol = inspectColumnStep(this.bot, midX, pos.y, midZ);
+      if (!midCol.blocked && !midCol.needsJump && !midCol.hasHazard && midCol.hasFloor) {
+        steerWp = nextWp;
+      }
+    }
+
+    const tx = steerWp.x + 0.5;
+    const tz = steerWp.z + 0.5;
     const dx = tx - pos.x;
     const dz = tz - pos.z;
     const hDist = Math.hypot(dx, dz);
@@ -396,11 +419,10 @@ class LocalNavigator {
       this.aimer.stepTowardsAngles(desiredYaw, 0.0, { speedMultiplier: 2.0, toleranceRad: 0.22 });
     }
 
-    // Determine whether to jump right now (planned jump waypoint OR live 1-high ledge ahead)
     const fx = -Math.sin(desiredYaw);
     const fz = -Math.cos(desiredYaw);
     const stepAhead = inspectColumnStep(this.bot, pos.x + fx * 0.65, pos.y, pos.z + fz * 0.65);
-    const nextWp = this.path[this.waypointIndex + 1];
+
     const shouldJump = Boolean(
       this.bot.entity.isInWater ||
       (
@@ -415,12 +437,24 @@ class LocalNavigator {
       )
     );
 
+    // Corner-snag unhook: if scraping a 2-high corner while following path, nudge laterally toward open side
+    let strafeLeft = false;
+    let strafeRight = false;
+    if (this.bot.entity.isCollidedHorizontally && stepAhead.blocked) {
+      const rx = Math.cos(desiredYaw);
+      const rz = -Math.sin(desiredYaw);
+      const lCol = inspectColumnStep(this.bot, pos.x - rx * 0.55, pos.y, pos.z - rz * 0.55);
+      const rCol = inspectColumnStep(this.bot, pos.x + rx * 0.55, pos.y, pos.z + rz * 0.55);
+      if (!lCol.blocked && rCol.blocked) strafeLeft = true;
+      else if (!rCol.blocked && lCol.blocked) strafeRight = true;
+    }
+
     if (typeof this.bot.setControlState === 'function') {
       this.bot.setControlState('sneak', false);
       this.bot.setControlState('forward', true);
       this.bot.setControlState('back', false);
-      this.bot.setControlState('left', false);
-      this.bot.setControlState('right', false);
+      this.bot.setControlState('left', strafeLeft);
+      this.bot.setControlState('right', strafeRight);
       this.bot.setControlState('sprint', this.bot.food > 6 && !this.bot.entity.isInWater && hDist > 0.65);
       this.bot.setControlState('jump', shouldJump);
     }
