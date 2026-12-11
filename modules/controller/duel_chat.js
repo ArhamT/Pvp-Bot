@@ -3,6 +3,8 @@
 const { stripColorCodes } = require('./arena_detector');
 
 const DUEL_REQUEST_REGEX = /(?:(?:^|[\s•|:\]>»-])([A-Za-z0-9_]{3,16})\s+(?:has\s+sent(?:\s+you)?\s+a\s+duel\s+request|sent(?:\s+you)?\s+a\s+duel\s+request|challenged\s+you\s+to\s+a\s+duel|wants\s+to\s+duel\s+you|invited\s+you\s+to\s+a\s+duel)|\/(?:duel\s+)?accept\s+([A-Za-z0-9_]{3,16})\b)/i;
+const DUEL_REQUEST_CARD_HEADER_REGEX = /\bduel\s+request\s+received\b/i;
+const DUEL_REQUEST_OPPONENT_REGEX = /(?:^|[\r\n])\s*[-•*]?\s*opponent\s*:\s*([A-Za-z0-9_]{3,16})\b/i;
 const DUEL_START_CUE_REGEX = /(?:^|[\s•|:\]>»-])(?:go!+|fight!+)(?:$|[\s!.,])/i;
 
 /**
@@ -103,8 +105,24 @@ const duelChatMethods = {
     const botCfg = this.config.bot || {};
     if (botCfg.autoAcceptDuels === false || this.state !== 'IDLE') return false;
 
+    const now = Date.now();
+    // Multi-line duel request card support:
+    //   "Duel Request Received!" followed by "- Opponent: <name>"
+    if (DUEL_REQUEST_CARD_HEADER_REGEX.test(text)) {
+      this._pendingDuelRequestCardUntil = now + 4000;
+    }
+
+    let rawSender = null;
     const match = text.match(DUEL_REQUEST_REGEX);
-    const rawSender = match && (match[1] || match[2]);
+    if (match && (match[1] || match[2])) {
+      rawSender = match[1] || match[2];
+    } else if (this._pendingDuelRequestCardUntil && now <= this._pendingDuelRequestCardUntil) {
+      const oppMatch = text.match(DUEL_REQUEST_OPPONENT_REGEX);
+      if (oppMatch && oppMatch[1]) {
+        rawSender = oppMatch[1];
+        this._pendingDuelRequestCardUntil = 0;
+      }
+    }
     if (!rawSender) return false;
 
     const sender = rawSender.trim();
@@ -113,7 +131,6 @@ const duelChatMethods = {
     if (!sender || senderLower === 'you' || (selfName && senderLower === selfName)) return false;
     if (this._isIgnoredPlayer(sender)) return false;
 
-    const now = Date.now();
     const lastAcceptedAt = this._recentDuelAccepts.get(senderLower) || 0;
     if (now - lastAcceptedAt < 5000) return false;
 
