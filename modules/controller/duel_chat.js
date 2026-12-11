@@ -2,7 +2,7 @@
 
 const { stripColorCodes } = require('./arena_detector');
 
-const DUEL_REQUEST_REGEX = /(?:^|[\s•|:\]>»-])([A-Za-z0-9_]{3,16})\s+(?:has\s+sent(?:\s+you)?\s+a\s+duel\s+request|sent(?:\s+you)?\s+a\s+duel\s+request|challenged\s+you\s+to\s+a\s+duel)/i;
+const DUEL_REQUEST_REGEX = /(?:(?:^|[\s•|:\]>»-])([A-Za-z0-9_]{3,16})\s+(?:has\s+sent(?:\s+you)?\s+a\s+duel\s+request|sent(?:\s+you)?\s+a\s+duel\s+request|challenged\s+you\s+to\s+a\s+duel|wants\s+to\s+duel\s+you|invited\s+you\s+to\s+a\s+duel)|\/(?:duel\s+)?accept\s+([A-Za-z0-9_]{3,16})\b)/i;
 const DUEL_START_CUE_REGEX = /(?:^|[\s•|:\]>»-])(?:go!+|fight!+)(?:$|[\s!.,])/i;
 
 /**
@@ -14,6 +14,10 @@ const duelChatMethods = {
       clearTimeout(this.duelAcceptTimer);
       this.duelAcceptTimer = null;
     }
+    if (this.duelAcceptFallbackTimer) {
+      clearTimeout(this.duelAcceptFallbackTimer);
+      this.duelAcceptFallbackTimer = null;
+    }
   },
 
   _clearAdvertiseTimer() {
@@ -23,12 +27,29 @@ const duelChatMethods = {
     }
   },
 
+  _isAdExemptPlayer(name) {
+    if (!name) return false;
+    const lower = String(name).toLowerCase();
+    const advCfg = (this.config && this.config.bot && this.config.bot.advertise) || {};
+    const exempt = Array.isArray(advCfg.exemptPlayers) ? advCfg.exemptPlayers : null;
+    if (exempt && exempt.some((p) => String(p).toLowerCase() === lower)) {
+      return true;
+    }
+    if (advCfg.exemptIgnoredPlayers !== false && typeof this._isIgnoredPlayer === 'function') {
+      return this._isIgnoredPlayer(lower);
+    }
+    return false;
+  },
+
   _countOtherOnlinePlayers() {
     if (!this.bot || !this.bot.players) return 0;
     const selfName = (this.bot.username || '').toLowerCase();
     let count = 0;
     for (const name of Object.keys(this.bot.players)) {
-      if (name && name.toLowerCase() !== selfName) count++;
+      if (!name) continue;
+      if (name.toLowerCase() === selfName) continue;
+      if (this._isAdExemptPlayer(name)) continue;
+      count++;
     }
     return count;
   },
@@ -83,9 +104,10 @@ const duelChatMethods = {
     if (botCfg.autoAcceptDuels === false || this.state !== 'IDLE') return false;
 
     const match = text.match(DUEL_REQUEST_REGEX);
-    if (!match || !match[1]) return false;
+    const rawSender = match && (match[1] || match[2]);
+    if (!rawSender) return false;
 
-    const sender = match[1].trim();
+    const sender = rawSender.trim();
     const senderLower = sender.toLowerCase();
     const selfName = ((this.bot && this.bot.username) || botCfg.username || '').toLowerCase();
     if (!sender || senderLower === 'you' || (selfName && senderLower === selfName)) return false;
@@ -104,17 +126,49 @@ const duelChatMethods = {
 
     const configuredDelay = Number(botCfg.duelAcceptDelayMs);
     const delayMs = Number.isFinite(configuredDelay) && configuredDelay >= 0 ? configuredDelay : 750;
+    const configuredFallbackDelay = Number(botCfg.duelAcceptFallbackDelayMs);
+    const fallbackDelayMs = Number.isFinite(configuredFallbackDelay) && configuredFallbackDelay >= 0
+      ? configuredFallbackDelay
+      : 600;
+
+    // Build ordered accept command list: if the server message explicitly hints `/accept <name>`,
+    // try `/accept` first; otherwise try configured order (`/duel accept {player}`, then `/accept {player}`).
+    const defaultCmds = ['/duel accept {player}', '/accept {player}'];
+    let templates = Array.isArray(botCfg.duelAcceptCommands) && botCfg.duelAcceptCommands.length > 0
+      ? botCfg.duelAcceptCommands.filter((c) => typeof c === 'string' && c.trim())
+      : defaultCmds;
+    if (templates.length === 0) templates = defaultCmds;
+
+    const hintsPlainAccept = /\/accept\s+/i.test(text) && !/\/duel\s+accept\s+/i.test(text);
+    const orderedTemplates = hintsPlainAccept
+      ? [
+          ...templates.filter((c) => /^\/accept\b/i.test(c.trim())),
+          ...templates.filter((c) => !/^\/accept\b/i.test(c.trim()))
+        ]
+      : templates;
+    const commands = orderedTemplates.map((tpl) => tpl.replace(/\{player\}/gi, senderLower).trim());
 
     this._clearDuelAcceptTimer();
     this.duelAcceptTimer = setTimeout(() => {
       this.duelAcceptTimer = null;
-      if (this.shuttingDown || !this.bot || this.state !== 'IDLE') return;
+      if (this.shuttingDown || !this.bot || this.state !== 'IDLE' || this.inDuelArena) return;
 
-      const cmd = `/duel accept ${senderLower}`;
-      this.bot.chat(cmd);
+      const primaryCmd = commands[0];
+      this.bot.chat(primaryCmd);
       this.pendingDuelTarget = sender;
       this.pendingDuelReady = false;
-      this.log(`[DUELS] Accepted duel request from ${sender} -> ${cmd}`);
+      this.log(`[DUELS] Accepted duel request from ${sender} -> ${primaryCmd}`);
+
+      if (commands.length > 1) {
+        const fallbackCmd = commands[1];
+        this.duelAcceptFallbackTimer = setTimeout(() => {
+          this.duelAcceptFallbackTimer = null;
+          if (this.shuttingDown || !this.bot || this.state !== 'IDLE' || this.inDuelArena) return;
+          if (this.pendingDuelReady) return;
+          this.bot.chat(fallbackCmd);
+          this.log(`[DUELS] Fallback duel accept for ${sender} -> ${fallbackCmd}`);
+        }, fallbackDelayMs);
+      }
     }, delayMs);
 
     return true;
@@ -186,6 +240,7 @@ const duelChatMethods = {
       if (this._hasLobbyMenuItems()) return;
 
       this._clearDuelsRejoinTimer('duel started');
+      this._clearDuelAcceptTimer();
       const preferred = this.pendingDuelTarget ? this._findPlayerEntity(this.pendingDuelTarget) : null;
       const nearby = this._listNearbyPlayers();
       const validArena = Boolean(preferred) ||

@@ -279,7 +279,7 @@ const commandMethods = {
       }
     }
 
-    const duelCmdMatch = line.match(/^\/duel\s+(?:accept\s+)?([a-zA-Z0-9_]{2,20})\b/i);
+    const duelCmdMatch = line.match(/^\/(?:duel\s+(?:accept\s+)?|accept\s+)([a-zA-Z0-9_]{2,20})\b/i);
     if (duelCmdMatch) {
       const candidate = duelCmdMatch[1];
       if (!['accept', 'deny', 'decline', 'toggle', 'stats', 'top', 'queue', 'spectate'].includes(candidate.toLowerCase())) {

@@ -18,6 +18,11 @@
     "autoStartDuel": true,
     "autoAcceptDuels": true,
     "duelAcceptDelayMs": 750,
+    "duelAcceptFallbackDelayMs": 600,
+    "duelAcceptCommands": [
+      "/duel accept {player}",
+      "/accept {player}"
+    ],
     "autoJoinDuelsOnLogin": true,
     "duelsLoginJoinDelayMs": 15000,
     "autoRejoinDuels": true,
@@ -35,10 +40,14 @@
     "roamPauseMinMs": 2200,
     "roamPauseMaxMs": 4800,
     "advertise": {
-      "enabled": false,
+      "enabled": true,
       "colorPrefix": "&b",
       "minDelayMs": 60000,
       "maxDelayMs": 180000,
+      "exemptPlayers": [
+        "toxic666",
+        "bachacute"
+      ],
       "messages": [
         "&bI'm a PvP bot - think you can beat me? Send me a duel!",
         "&bBored? Duel me! I'm a bot and I accept every challenge.",

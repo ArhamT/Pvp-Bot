@@ -157,6 +157,7 @@ class PvPBotController {
     this.duelsRejoinTimer = null;
     this.lastDuelsRejoinSentAt = 0;
     this.duelAcceptTimer = null;
+    this.duelAcceptFallbackTimer = null;
     this._recentDuelAccepts = new Map();
     this._physicsTickHandler = null;
     this._packetTimestamps = [];
