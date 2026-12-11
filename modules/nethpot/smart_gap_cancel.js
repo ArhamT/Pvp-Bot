@@ -109,16 +109,22 @@ class SmartGapAndCancelSkill {
     if (!gapple) return false;
 
     const eq = ensureItemHeld(this.bot, gapple);
-    if (!eq.held) return false;
+    this.ticks = 0;
+    this.isBaitCancel = Boolean(opts.baitCancel);
+    this.lastAbortReason = null;
+
+    // Wait >= 1 tick after hotbar swap before calling activateItem(false) (packet/anti-cheat invariant)
+    if (eq.swapped || !eq.held) {
+      this.state = 'EQUIP_GAP';
+      this.eatStartAt = 0;
+      return true;
+    }
 
     if (typeof this.bot.activateItem === 'function') {
       this.bot.activateItem(false);
     }
     this.state = 'EATING_GAP';
-    this.ticks = 0;
     this.eatStartAt = opts.now !== undefined ? opts.now : Date.now();
-    this.isBaitCancel = Boolean(opts.baitCancel);
-    this.lastAbortReason = null;
     return true;
   }
 
@@ -146,6 +152,35 @@ class SmartGapAndCancelSkill {
     const now = opts.now !== undefined ? opts.now : Date.now();
     const pos = this.bot.entity.position;
     const dist = pos.distanceTo(target.position);
+
+    // 0. EQUIP_GAP: settle 1 tick after hotbar swap, then activate Golden Apple eat
+    if (this.state === 'EQUIP_GAP') {
+      const gapple = findInventoryItem(this.bot, ['enchanted_golden_apple', 'golden_apple']);
+      if (!gapple || this.ticks > 6) {
+        this.cancel('equip_gap_failed');
+        return false;
+      }
+      if (this.aimer) {
+        this.aimer.stepTowardsEntity(target, { speedMultiplier: 2.0, force: true });
+      }
+      if (typeof this.bot.setControlState === 'function') {
+        this.bot.setControlState('sprint', false);
+        this.bot.setControlState('jump', false);
+        this.bot.setControlState('forward', dist > 5.2);
+        this.bot.setControlState('back', dist < 2.8);
+      }
+      const eq = ensureItemHeld(this.bot, gapple);
+      if (eq.swapped || !eq.held) {
+        return true;
+      }
+      if (typeof this.bot.activateItem === 'function') {
+        this.bot.activateItem(false);
+      }
+      this.state = 'EATING_GAP';
+      this.ticks = 0;
+      this.eatStartAt = now;
+      return true;
+    }
 
     // 1. EATING_GAP: monitor opponent yaw/velocity for Dynamic Gap-Cancel Punish or bait cancel
     if (this.state === 'EATING_GAP') {

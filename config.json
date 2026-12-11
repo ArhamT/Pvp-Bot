@@ -254,6 +254,7 @@
     "retreatHealthThreshold": 9,
     "nethpotEmergencyRetreatHp": 4.5,
     "inlinePotHealthThreshold": 12,
+    "inlineGapHealthThreshold": 13,
     "nethpotDoublePotThreshold": 8,
     "rapidPotCooldownMs": 150,
     "gappleCooldownMs": 5500,

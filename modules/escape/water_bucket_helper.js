@@ -62,41 +62,131 @@ class WaterBucketController {
     return found ? found.pos : null;
   }
 
+  _isRayClearOfCobweb(aimPos) {
+    if (!aimPos || !this.bot || !this.bot.entity || !this.bot.entity.position || typeof this.bot.blockAt !== 'function') {
+      return true;
+    }
+    const eye = this.aimer && typeof this.aimer.getEyePosition === 'function'
+      ? this.aimer.getEyePosition()
+      : this.bot.entity.position.offset(0, 1.62, 0);
+    const dx = aimPos.x - eye.x;
+    const dy = aimPos.y - eye.y;
+    const dz = aimPos.z - eye.z;
+    const steps = 8;
+    for (let i = 1; i < steps; i++) {
+      const t = i / steps;
+      const b = this.bot.blockAt(new Vec3(
+        Math.floor(eye.x + dx * t),
+        Math.floor(eye.y + dy * t),
+        Math.floor(eye.z + dz * t)
+      ));
+      if (b && b.name === 'cobweb') return false;
+    }
+    return true;
+  }
+
   /**
    * Finds the highest-priority visible solid surface to raycast-place water with `use_item`
-   * so water either spawns directly inside `targetPos` (cobweb/fire) or immediately flows into it:
-   * 1. Top face of solid block directly beneath `targetPos`
-   * 2. Any adjacent solid block face pointing into `targetPos` (works for floating/head-level cobwebs!)
-   * 3. Top face of solid block beneath the bot's own feet (flows horizontally into edge cobwebs!)
-   * 4. Top face of any solid floor block 1 block horizontally adjacent to `targetPos`
+   * so water either spawns directly inside `targetPos` (cobweb/fire) or immediately flows into it.
+   *
+   * IMPORTANT (Vanilla/Paper Cobweb Outline Mechanic):
+   * `BucketItem.use()` raycasts against `ClipContext.Block.OUTLINE`, and cobwebs have a full 1x1x1
+   * outline shape! Aiming straight down through a cobweb hits the cobweb itself rather than the floor.
+   * For `kind === 'cobweb'`, we therefore prioritize a CLEAR adjacent floor block (1b beside the web,
+   * ray unobstructed by cobweb) so water reliably spawns and flows straight into the cobweb to break it,
+   * with fallbacks to bot feet floor, adjacent wall face, and direct floor beneath the web.
    */
-  _findBestWaterPlacementPoint(targetPos) {
+  _findBestWaterPlacementPoint(targetPos, kind = null, retryCount = 0) {
     if (!this.bot || !this.bot.entity || !this.bot.entity.position || typeof this.bot.blockAt !== 'function') {
       return null;
     }
     const opts = { aimer: this.aimer, maxReach: 4.4 };
+    const candidates = [];
+    const addCandidate = (pt) => {
+      if (!pt) return;
+      for (let i = 0; i < candidates.length; i++) {
+        if (candidates[i].distanceTo(pt) < 0.15) return;
+      }
+      candidates.push(pt);
+    };
+
+    if (kind === 'cobweb') {
+      const botFeet = this.bot.entity.position.floored();
+      const botFeetBlock = this.bot.blockAt(botFeet);
+
+      // 1. Clear adjacent floor block 1b beside cobweb (raycast clear of cobweb -> water flows into web & breaks it!)
+      if (targetPos) {
+        const adjDirs = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+        const scoredAdj = [];
+        for (const [dx, dz] of adjDirs) {
+          const adjAirPos = targetPos.offset(dx, 0, dz);
+          const adjAir = this.bot.blockAt(adjAirPos);
+          if (adjAir && (adjAir.boundingBox === 'block' || adjAir.name === 'cobweb')) continue;
+          const adjFloorPos = targetPos.offset(dx, -1, dz);
+          const adjFloor = this.bot.blockAt(adjFloorPos);
+          if (!adjFloor || adjFloor.boundingBox !== 'block') continue;
+          const vis = canSeeBlockFace(this.bot, adjFloorPos, new Vec3(0, 1, 0), opts);
+          if (!vis || !vis.aimPos) continue;
+          const clear = this._isRayClearOfCobweb(vis.aimPos);
+          const dist = vis.aimPos.distanceTo(this.bot.entity.position);
+          scoredAdj.push({ aimPos: vis.aimPos, score: (clear ? 100 : 0) - dist });
+        }
+        scoredAdj.sort((a, b) => b.score - a.score);
+        for (const s of scoredAdj) addCandidate(s.aimPos);
+      }
+
+      // 2. Floor beneath bot's own feet when bot feet are not inside a cobweb (edge-clipped cobweb)
+      if (!botFeetBlock || botFeetBlock.name !== 'cobweb') {
+        const botFloorPos = botFeet.offset(0, -1, 0);
+        const botFloor = this.bot.blockAt(botFloorPos);
+        if (botFloor && botFloor.boundingBox === 'block') {
+          const vis = canSeeBlockFace(this.bot, botFloorPos, new Vec3(0, 1, 0), opts);
+          if (vis && vis.aimPos && this._isRayClearOfCobweb(vis.aimPos)) {
+            addCandidate(vis.aimPos);
+          }
+        }
+      }
+
+      // 3. Adjacent solid wall/ceiling face pointing into targetPos (works in 1x1 cobweb pits / head-level webs)
+      if (targetPos) {
+        const sideRef = findVisiblePlacementRef(this.bot, targetPos, opts);
+        if (sideRef && sideRef.aimPos) addCandidate(sideRef.aimPos);
+
+        // 4. Direct floor beneath cobweb (places on top of/into web when surrounded by cobwebs)
+        const floorPos = targetPos.offset(0, -1, 0);
+        const floorBlock = this.bot.blockAt(floorPos);
+        if (floorBlock && floorBlock.boundingBox === 'block') {
+          const vis = canSeeBlockFace(this.bot, floorPos, new Vec3(0, 1, 0), opts);
+          if (vis && vis.aimPos) addCandidate(vis.aimPos);
+        }
+      }
+
+      if (candidates.length === 0) return null;
+      const idx = Math.min(Math.max(0, retryCount || 0), candidates.length - 1);
+      return candidates[idx];
+    }
 
     if (targetPos) {
-      // 1. Direct floor beneath cobweb/target
+      // 1. Direct floor beneath target (fire/lava)
       const floorPos = targetPos.offset(0, -1, 0);
       const floorBlock = this.bot.blockAt(floorPos);
       if (floorBlock && floorBlock.boundingBox === 'block') {
         const vis = canSeeBlockFace(this.bot, floorPos, new Vec3(0, 1, 0), opts);
-        if (vis && vis.aimPos) return vis.aimPos;
+        if (vis && vis.aimPos) addCandidate(vis.aimPos);
       }
 
       // 2. Any adjacent solid wall/ceiling face pointing into targetPos
       const sideRef = findVisiblePlacementRef(this.bot, targetPos, opts);
-      if (sideRef && sideRef.aimPos) return sideRef.aimPos;
+      if (sideRef && sideRef.aimPos) addCandidate(sideRef.aimPos);
     }
 
-    // 3. Floor beneath bot's own feet (water flows 1b horizontally into edge-clipped cobweb!)
+    // 3. Floor beneath bot's own feet
     const botFeet = this.bot.entity.position.floored();
     const botFloorPos = botFeet.offset(0, -1, 0);
     const botFloor = this.bot.blockAt(botFloorPos);
     if (botFloor && botFloor.boundingBox === 'block') {
       const vis = canSeeBlockFace(this.bot, botFloorPos, new Vec3(0, 1, 0), opts);
-      if (vis && vis.aimPos) return vis.aimPos;
+      if (vis && vis.aimPos) addCandidate(vis.aimPos);
     }
 
     // 4. Adjacent floor block around targetPos at same Y-1
@@ -106,11 +196,13 @@ class WaterBucketController {
         const adjFloor = this.bot.blockAt(adjFloorPos);
         if (!adjFloor || adjFloor.boundingBox !== 'block') continue;
         const vis = canSeeBlockFace(this.bot, adjFloorPos, new Vec3(0, 1, 0), opts);
-        if (vis && vis.aimPos) return vis.aimPos;
+        if (vis && vis.aimPos) addCandidate(vis.aimPos);
       }
     }
 
-    return null;
+    if (candidates.length === 0) return null;
+    const idx = Math.min(Math.max(0, retryCount || 0), candidates.length - 1);
+    return candidates[idx];
   }
 
   /**
@@ -134,12 +226,12 @@ class WaterBucketController {
       const emptyBucket = findInventoryItem(this.bot, 'bucket');
       const waterSrc = this.findNearestWater(this.targetPos || this.bot.entity.position, 3);
 
-      // If water didn't spawn after 3 ticks and we still have a full water_bucket, retry placement once immediately!
+      // If water didn't spawn after 3 ticks and we still have a full water_bucket, retry placement on next candidate!
       if (
         stillNeeded &&
         this.elapsedTicks >= 3 &&
         !waterSrc &&
-        this.retryCount < 1 &&
+        this.retryCount < 2 &&
         findInventoryItem(this.bot, 'water_bucket')
       ) {
         this.retryCount++;
@@ -215,18 +307,18 @@ class WaterBucketController {
       this.targetPos = this.bot.entity.position.floored();
     }
 
-    // Find an exact visible solid face (cobweb floor -> adjacent wall -> bot's own feet floor -> adjacent floor)
-    // so vanilla/Paper `use_item` raycast places water reliably even when barely clipping a cobweb edge!
+    // Find an exact visible solid face (for cobwebs: clear adjacent floor first so `use_item` raycast
+    // does not collide with the cobweb's 1x1x1 outline shape; switches candidate on retryCount > 0!)
     const bestAimPoint = kind === 'cobweb'
-      ? this._findBestWaterPlacementPoint(this.targetPos)
-      : (this._findBestWaterPlacementPoint(this.targetPos) || options.aimPoint || null);
+      ? this._findBestWaterPlacementPoint(this.targetPos, 'cobweb', this.retryCount)
+      : (this._findBestWaterPlacementPoint(this.targetPos, kind, this.retryCount) || options.aimPoint || null);
 
     let aim = { aligned: true };
     if (this.aimer) {
       if (bestAimPoint) {
         aim = this.aimer.stepTowardsPoint(bestAimPoint, {
           speedMultiplier: 3.0,
-          toleranceRad: 0.08,
+          toleranceRad: 0.15,
           force: true,
           requireServerSync: true
         });

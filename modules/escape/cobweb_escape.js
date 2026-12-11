@@ -91,6 +91,17 @@ const cobwebEscapeMethods = {
     return best;
   },
 
+  _stopCobwebMovement() {
+    if (!this.bot || typeof this.bot.setControlState !== 'function') return;
+    this.bot.setControlState('forward', false);
+    this.bot.setControlState('back', false);
+    this.bot.setControlState('left', false);
+    this.bot.setControlState('right', false);
+    this.bot.setControlState('sprint', false);
+    this.bot.setControlState('sneak', false);
+    this.bot.setControlState('jump', false);
+  },
+
   _applyCobwebWalkOut(exitInfo, allowAim = false) {
     if (!this.bot || typeof this.bot.setControlState !== 'function') return;
     this.bot.setControlState('sprint', false);
@@ -217,7 +228,13 @@ const cobwebEscapeMethods = {
 
     // Continue active cobweb water place/pickup (give water up to 14 ticks / 700ms to flow & break cobweb!)
     if (this.waterCtrl.isActive('cobweb')) {
-      this._applyCobwebWalkOut(exitInfo, false);
+      // Hold still during the 1-2 tick EQUIP_PLACE aim snap so requireServerSync locks cleanly;
+      // resume walking out during PICKUP_WAIT while water flows and breaks the cobweb!
+      if (this.waterCtrl.state === 'EQUIP_PLACE') {
+        this._stopCobwebMovement();
+      } else {
+        this._applyCobwebWalkOut(exitInfo, false);
+      }
       const busy = this.waterCtrl.tick({
         kind: 'cobweb',
         targetPos: (targetWeb && targetWeb.position) || this.waterCtrl.targetPos,
@@ -239,10 +256,10 @@ const cobwebEscapeMethods = {
       return false;
     }
 
-    // Tier 1: Water Bucket flush onto cobweb floor (lets water flow & break web before scooping back!)
+    // Tier 1: Water Bucket flush onto clear adjacent floor (flows into & breaks cobweb before scooping back!)
     if (this.waterCtrl.canStart('cobweb', 500, now)) {
       if (this.miner && this.miner.digging) this.miner.cancel();
-      this._applyCobwebWalkOut(exitInfo, false);
+      this._stopCobwebMovement();
       const pos = targetWeb.position.floored();
       return this.waterCtrl.tick({
         kind: 'cobweb',

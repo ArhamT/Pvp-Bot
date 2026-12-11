@@ -795,25 +795,62 @@ const potionsFoodMethods = {
       }
     }
 
-    // 4. Non-NethPot Absorption Golden Apple Maintenance (Nethpot gapping & gap-cancel are owned by NethpotModule):
+    // 4. Non-NethPot Kit-Aware Golden Apple Skill (MoneySMP / SMP / Sword / Axe / Crystal / Mace):
+    //    - Inline combat gapple while strafe-kiting when HP <= 13 (or <= 14 at >= 4.0b) so the bot
+    //      maintains Regen II + Absorption in high-DPS fights without turning its back to run!
+    //    - Proactive Absorption pre-gap at >= 5.0b when Absorption & Regen II have worn off.
     if (
       !nethpotMacroOwned &&
       !isGlidingAirborne &&
       !this.isConsuming &&
       !this.equipBusy &&
-      dist >= 7.5 &&
-      this.canEatGoldenApple({ preGap: true })
+      (now - this.lastConsumeFailAt) >= 500
     ) {
-      const gapple = this.findGoldenApple();
-      if (gapple) {
-        this._startEatingFood(gapple);
-        this._moveAwayWalk(target);
-        return true;
+      const inlineGapHp = this.survCfg.inlineGapHealthThreshold !== undefined
+        ? this.survCfg.inlineGapHealthThreshold
+        : 13;
+      const shouldInlineCombatGap =
+        (this.bot.health <= inlineGapHp || (this.bot.health <= inlineGapHp + 1 && dist >= 4.0)) &&
+        this.canEatGoldenApple();
+      const shouldPreGap = dist >= 5.0 && this.canEatGoldenApple({ preGap: true });
+
+      if (shouldInlineCombatGap || shouldPreGap) {
+        const gapple = this.findGoldenApple();
+        if (gapple) {
+          this.isXpMending = false;
+          this._startEatingFood(gapple);
+          if (typeof this._strafeKiteWhileEating === 'function') {
+            this._strafeKiteWhileEating(target);
+          } else {
+            this._moveAwayWalk(target);
+          }
+          return true;
+        }
       }
     }
 
-    // 4b. Nethpot Hunger Refill (only regular food when food <= 12; NethpotModule owns gapple/pot macro):
+    // 4b. Nethpot Fallback Gapple (when out of splash heals) & Hunger Refill:
     if (inNethPot && !isGlidingAirborne && !this.isConsuming && !this.equipBusy) {
+      if (
+        !nethpotMacroOwned &&
+        !this.findHealingPotion() &&
+        (now - this.lastConsumeFailAt) >= 500 &&
+        this.bot.health <= 13 &&
+        this.canEatGoldenApple()
+      ) {
+        const gapple = this.findGoldenApple();
+        if (gapple) {
+          this.isXpMending = false;
+          this._startEatingFood(gapple);
+          if (typeof this._strafeKiteWhileEating === 'function') {
+            this._strafeKiteWhileEating(target);
+          } else {
+            this._moveAwayWalk(target);
+          }
+          return true;
+        }
+      }
+
       if (this.bot.food <= 12 && (dist >= 3.8 || this.bot.food <= 8)) {
         const hungerFood = this.findBestHungerFood();
         if (hungerFood) {

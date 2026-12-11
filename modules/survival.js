@@ -204,25 +204,25 @@ class SurvivalModule {
 
   /**
    * Returns true if the bot is fighting in a NethPot / PotPvP kit:
-   * Sword + Splash Healing / Buff Potions / Golden Apples, without Crystal/Anchor/Mace gear.
-   * Remembers `_seenNethPotSupply` for the current life so emptying all splash pots still keeps
-   * NethPot inline-fighting discipline (never starts running backwards!).
+   * Sword + Splash Healing Potions (not merely drinkable Strength/Speed buffs like MoneySMP/SMP!),
+   * without Crystal/Anchor/Mace gear.
+   * Remembers `_seenNethPotSupply` for the current life once a splash healing potion is seen so
+   * emptying all splash pots still keeps NethPot inline-fighting discipline.
    */
   isNethPotKit() {
     if (!this.bot || !this.bot.inventory) return false;
     const items = this.bot.inventory.items();
     let hasSword = false;
-    let hasPot = false;
     let hasGapple = false;
     for (const i of items) {
       if (!i || !i.name) continue;
       if (i.name === 'end_crystal' || i.name === 'respawn_anchor' || i.name === 'mace') return false;
       if (i.name.endsWith('_sword')) hasSword = true;
-      else if (i.name === 'splash_potion' || i.name === 'potion') hasPot = true;
       else if (i.name === 'golden_apple' || i.name === 'enchanted_golden_apple') hasGapple = true;
     }
-    if (hasPot) this._seenNethPotSupply = true;
-    return hasSword && (hasPot || (this._seenNethPotSupply && hasGapple));
+    const hasSplashHeal = Boolean(this.findHealingPotion());
+    if (hasSplashHeal) this._seenNethPotSupply = true;
+    return hasSword && (hasSplashHeal || (this._seenNethPotSupply && hasGapple));
   }
 
   /**
@@ -258,16 +258,20 @@ class SurvivalModule {
     const now = Date.now();
     const gappleCd = this.survCfg.gappleCooldownMs !== undefined ? this.survCfg.gappleCooldownMs : 5500;
     const hasSplashHeal = Boolean(this.findHealingPotion());
-    const criticalHp = this.survCfg.criticalHealthThreshold !== undefined ? this.survCfg.criticalHealthThreshold : 6;
+    const baseCriticalHp = this.survCfg.criticalHealthThreshold !== undefined ? this.survCfg.criticalHealthThreshold : 6;
+    // In SMP/MoneySMP/Sword/Crystal/Mace kits (no instant splash heals), Sharpness V + Strength II crits
+    // can deal 6-8 HP per hit, so override Regen/cooldown at <= 8 HP to avoid dying holding gapples.
+    const criticalHp = hasSplashHeal ? baseCriticalHp : Math.max(baseCriticalHp, 8);
     const regenActive = this.isBuffActive('regen');
+    const hasAbs = this.hasAbsorptionEffect();
     const recentlyAte = (now - (this.justAteGappleAt || 0)) < gappleCd;
 
-    // Strategic Absorption Golden Apple (HT1 NethPot: keep +4 Absorption hearts + Regen II active!)
+    // Strategic Absorption Golden Apple (keep +4 Absorption hearts + Regen II active before clashes!)
     if (options.preGap) {
-      if (recentlyAte || regenActive || this.hasAbsorptionEffect()) return false;
-      const preGapInterval = this.isNethPotKit() ? 6500 : 15000;
+      if (recentlyAte || regenActive || hasAbs) return false;
+      const preGapInterval = this.isNethPotKit() ? 6500 : 9500;
       if ((now - (this.justAteGappleAt || 0)) < preGapInterval) return false;
-      return this.bot.health >= 11;
+      return this.bot.health >= 10;
     }
 
     // In NethPot: NEVER slow-eat a 1.6s gapple for HP while Instant Health II splash pots are available!
@@ -275,9 +279,11 @@ class SurvivalModule {
       return false;
     }
 
-    // Never chain-spam gapples back-to-back while Regen II / Absorption from our last gapple is still active!
-    if ((recentlyAte || regenActive) && this.bot.health > criticalHp) {
-      return false;
+    // Never chain-spam gapples back-to-back while Regen II / Absorption from our last gapple is still active,
+    // EXCEPT when HP drops to critical (<= 8 without splash pots) or Absorption was shredded & Regen expired.
+    if (this.bot.health > criticalHp) {
+      if (regenActive) return false;
+      if (recentlyAte && (hasAbs || this.bot.health > 12)) return false;
     }
 
     const safeHp = this.survCfg.safeHealthThreshold || 16;
@@ -312,7 +318,8 @@ class SurvivalModule {
     }
 
     // Don't keep retreating right after eating a gapple when Regen II + Absorption are protecting us
-    const criticalHp = this.survCfg.criticalHealthThreshold !== undefined ? this.survCfg.criticalHealthThreshold : 6;
+    const baseCriticalHp = this.survCfg.criticalHealthThreshold !== undefined ? this.survCfg.criticalHealthThreshold : 6;
+    const criticalHp = Math.max(baseCriticalHp, 8);
     const gappleCd = this.survCfg.gappleCooldownMs !== undefined ? this.survCfg.gappleCooldownMs : 5500;
     if (((Date.now() - this.justAteGappleAt) < gappleCd || this.isBuffActive('regen')) && this.bot.health > criticalHp) {
       return false;
@@ -347,7 +354,8 @@ class SurvivalModule {
     }
 
     // Don't re-enter HEALING right after finishing a gapple while Regeneration II / Absorption are active
-    if (((Date.now() - this.justAteGappleAt) < gappleCd || this.isBuffActive('regen')) && this.bot.health > criticalHp) {
+    const gappleCriticalHp = Math.max(criticalHp, 8);
+    if (((Date.now() - this.justAteGappleAt) < gappleCd || this.isBuffActive('regen')) && this.bot.health > gappleCriticalHp) {
       return false;
     }
 
