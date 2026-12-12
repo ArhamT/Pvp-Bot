@@ -132,6 +132,11 @@ const authProxyMethods = {
     if (
       !lower.includes('disconnected') &&
       !lower.includes('unable to') &&
+      !lower.includes('could not') &&
+      !lower.includes("couldn't") &&
+      !lower.includes('failed to') &&
+      !lower.includes('cannot') &&
+      !lower.includes("can't") &&
       !lower.includes('kicked') &&
       (
         lower.includes(`already connected to ${duelsLower}`) ||
@@ -153,7 +158,12 @@ const authProxyMethods = {
     const isDirectDuelsKick =
       lower.includes(`disconnected from ${duelsLower}`) ||
       lower.includes(`kicked from ${duelsLower}`) ||
-      lower.includes(`unable to connect to ${duelsLower}`);
+      lower.includes(`unable to connect to ${duelsLower}`) ||
+      lower.includes(`could not connect to ${duelsLower}`) ||
+      lower.includes(`couldn't connect to ${duelsLower}`) ||
+      lower.includes(`failed to connect to ${duelsLower}`) ||
+      lower.includes(`cannot connect to ${duelsLower}`) ||
+      lower.includes(`can't connect to ${duelsLower}`);
 
     const isGenericKickOrLobby =
       lower.includes('you were kicked from') ||
