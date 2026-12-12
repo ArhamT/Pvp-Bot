@@ -928,8 +928,146 @@ const potionsFoodMethods = {
   },
 
   /**
+   * Damage-proof Minecraft consumption coroutine (replaces Mineflayer's `bot.consume()`,
+   * which resolves prematurely on ANY `health` event — including taking melee damage —
+   * causing the bot to swap back to its sword mid-bite and restart eating from 0%!).
+   *
+   * Holds right-click (`activateItem(false)`) continuously through hits & knockback until:
+   * 1. Server sends `entity_status === 9` (`FINISH_USING_ITEM`), OR
+   * 2. Held stack count decrements / turns into `glass_bottle` / empties after >= 1200ms, OR
+   * 3. Food level genuinely increases (`bot.food > startFood`) after >= 1350ms.
+   */
+  _consumeHeldItem(item, timeoutMs = 3500) {
+    return new Promise((resolve, reject) => {
+      if (!this.bot || !this.bot.entity || typeof this.bot.activateItem !== 'function') {
+        reject(new Error('bot_unavailable'));
+        return;
+      }
+
+      const startSlot = this.bot.quickBarSlot;
+      const hotbarStart = (this.bot.inventory && this.bot.inventory.hotbarStart) || HOTBAR_START;
+      const heldSlotIndex = hotbarStart + startSlot;
+      const startItem = this.bot.heldItem;
+      const startName = (item && item.name) || (startItem && startItem.name) || '';
+      const startCount = startItem ? startItem.count : 0;
+      const startFood = typeof this.bot.food === 'number' ? this.bot.food : 20;
+      const startAt = Date.now();
+
+      let settled = false;
+      let timer = null;
+
+      const cleanup = () => {
+        if (timer) {
+          clearTimeout(timer);
+          timer = null;
+        }
+        if (this.bot && this.bot._client && typeof this.bot._client.removeListener === 'function') {
+          this.bot._client.removeListener('entity_status', onClientStatus);
+        }
+        if (this.bot && typeof this.bot.removeListener === 'function') {
+          this.bot.removeListener('entityStatus', onBotStatus);
+          this.bot.removeListener('health', onHealth);
+          this.bot.removeListener('physicsTick', onTick);
+          this.bot.removeListener('death', onAbort);
+        }
+        if (this.bot && this.bot.inventory && typeof this.bot.inventory.removeListener === 'function') {
+          this.bot.inventory.removeListener('updateSlot', onUpdateSlot);
+        }
+      };
+
+      const finish = (ok, err = null) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        if (ok) resolve();
+        else reject(err || new Error('consume_aborted'));
+      };
+
+      const onClientStatus = (packet) => {
+        if (!packet || !this.bot || !this.bot.entity) return;
+        if (packet.entityId === this.bot.entity.id && packet.entityStatus === 9) {
+          finish(true);
+        }
+      };
+
+      const onBotStatus = (entity, status) => {
+        if (!entity || !this.bot || !this.bot.entity) return;
+        if (entity.id === this.bot.entity.id && status === 9) {
+          finish(true);
+        }
+      };
+
+      const onUpdateSlot = (slot, oldItem, newItem) => {
+        if (slot !== heldSlotIndex) return;
+        const elapsed = Date.now() - startAt;
+        if (elapsed >= 1200) {
+          if (!newItem || newItem.name === 'glass_bottle') {
+            finish(true);
+            return;
+          }
+          if (newItem.name === startName && startCount > 0 && newItem.count < startCount) {
+            finish(true);
+            return;
+          }
+        }
+        if (newItem && newItem.name !== startName && newItem.name !== 'glass_bottle') {
+          finish(false, new Error('held_item_replaced'));
+        }
+      };
+
+      const onHealth = () => {
+        // NEVER resolve or abort on damage (health drop)! Only complete if hunger genuinely increased.
+        const elapsed = Date.now() - startAt;
+        if (elapsed >= 1350 && typeof this.bot.food === 'number' && this.bot.food > startFood) {
+          finish(true);
+        }
+      };
+
+      const onTick = () => {
+        if (!this.isConsuming || !this.bot || !this.bot.entity) {
+          finish(false, new Error('consume_cancelled'));
+          return;
+        }
+        if (this.bot.quickBarSlot !== startSlot) {
+          finish(false, new Error('hotbar_slot_changed'));
+          return;
+        }
+        if (typeof this.bot.setControlState === 'function') {
+          this.bot.setControlState('sprint', false);
+        }
+      };
+
+      const onAbort = () => finish(false, new Error('bot_died'));
+
+      if (this.bot._client && typeof this.bot._client.on === 'function') {
+        this.bot._client.on('entity_status', onClientStatus);
+      }
+      if (typeof this.bot.on === 'function') {
+        this.bot.on('entityStatus', onBotStatus);
+        this.bot.on('health', onHealth);
+        this.bot.on('physicsTick', onTick);
+        this.bot.on('death', onAbort);
+      }
+      if (this.bot.inventory && typeof this.bot.inventory.on === 'function') {
+        this.bot.inventory.on('updateSlot', onUpdateSlot);
+      }
+
+      timer = setTimeout(() => finish(false, new Error('consume_timeout')), timeoutMs);
+
+      try {
+        if (typeof this.bot.setControlState === 'function') {
+          this.bot.setControlState('sprint', false);
+        }
+        this.bot.activateItem(false);
+      } catch (err) {
+        finish(false, err);
+      }
+    });
+  },
+
+  /**
    * Drinks a regular `potion` (Strength, Swiftness, Fire Resistance, Healing, Regen, etc.)
-   * cleanly via Mineflayer's `bot.consume()` with single-equip settle, timeout, & retry backoff.
+   * cleanly via damage-proof `_consumeHeldItem()` with single-equip settle, timeout, & retry backoff.
    */
   async _startDrinkingPotion(potionItem, buffKind = null) {
     if (this.isConsuming || this.equipBusy || this.totemEquipInFlight || this.totemSwapPending || !potionItem) return;
@@ -938,10 +1076,11 @@ const potionsFoodMethods = {
     this.isConsuming = true;
     this.isDrinkingPotion = true;
     this.consumeStartTime = Date.now();
+    this.bot._isConsuming = true;
     this.bot.setControlState('sprint', false);
+    this.bot.setControlState('jump', false);
 
     const timeoutMs = this.survCfg.eatTimeoutMs || 3500;
-    let timeoutHandle = null;
 
     try {
       const equipped = await this._equipSingleForConsume(potionItem);
@@ -950,12 +1089,7 @@ const potionsFoodMethods = {
         return;
       }
 
-      await Promise.race([
-        this.bot.consume(),
-        new Promise((_, reject) => {
-          timeoutHandle = setTimeout(() => reject(new Error('drink_timeout')), timeoutMs);
-        })
-      ]);
+      await this._consumeHeldItem(potionItem, timeoutMs);
       this.lastPotionTime = Date.now();
       if (buffKind) {
         this._markBuffApplied(buffKind);
@@ -965,9 +1099,9 @@ const potionsFoodMethods = {
       this.lastConsumeFailAt = Date.now();
       try { this.bot.deactivateItem(); } catch (_) {}
     } finally {
-      if (timeoutHandle) clearTimeout(timeoutHandle);
       this.isConsuming = false;
       this.isDrinkingPotion = false;
+      this.bot._isConsuming = false;
     }
   },
 
@@ -1178,7 +1312,6 @@ const potionsFoodMethods = {
     this.bot.setControlState('jump', false);
 
     const timeoutMs = this.survCfg.eatTimeoutMs || 3500;
-    let timeoutHandle = null;
 
     try {
       const equipped = await this._equipSingleForConsume(food);
@@ -1187,15 +1320,10 @@ const potionsFoodMethods = {
         return;
       }
 
-      // Ensure sprint stays false right before activateItem/consume (prevents NoSlow eat reset)
+      // Ensure sprint stays false right before activateItem (prevents NoSlow eat reset)
       this.bot.setControlState('sprint', false);
 
-      await Promise.race([
-        this.bot.consume(),
-        new Promise((_, reject) => {
-          timeoutHandle = setTimeout(() => reject(new Error('eat_timeout')), timeoutMs);
-        })
-      ]);
+      await this._consumeHeldItem(food, timeoutMs);
 
       if (food.name && food.name.includes('golden_apple')) {
         this.justAteGappleAt = Date.now();
@@ -1205,7 +1333,6 @@ const potionsFoodMethods = {
       this.lastConsumeFailAt = Date.now();
       try { this.bot.deactivateItem(); } catch (_) {}
     } finally {
-      if (timeoutHandle) clearTimeout(timeoutHandle);
       this.isConsuming = false;
       this.bot._isConsuming = false;
     }

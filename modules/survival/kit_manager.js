@@ -222,7 +222,7 @@ const kitManagerMethods = {
       if (this._totemMovementPaused) this._pauseMovementForTotemSwap();
       return;
     }
-    this.lowerShield();
+    if (!this.isConsuming) this.lowerShield();
 
     if (!this.bot.entity) return;
 
@@ -361,7 +361,7 @@ const kitManagerMethods = {
       if (this._totemMovementPaused) this._pauseMovementForTotemSwap();
       return;
     }
-    this.lowerShield();
+    if (!this.isConsuming) this.lowerShield();
 
     const now = Date.now();
 
