@@ -403,6 +403,7 @@ class SurvivalModule {
       this.isConsuming = false;
       this.isDrinkingPotion = false;
     }
+    if (this.bot) this.bot._isConsuming = false;
     this.isXpMending = false;
     this.pendingSplashPotion = null;
     this.pendingSplashIsBuff = false;

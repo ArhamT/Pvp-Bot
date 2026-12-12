@@ -85,10 +85,12 @@ class SmoothAimer {
   getBestHitboxAimPoint(entity, options = {}) {
     const pos = entity.position;
     const height = entity.height || 1.8;
+    // Prefer PredictionModule's position-delta EMA velocity (`options.velocity`) because
+    // Paper/Spigot servers do not stream `entity.velocity` for other walking/strafing players!
+    const vel = options.velocity || entity.velocity || { x: 0, y: 0, z: 0 };
 
     if (options.heightOffset !== undefined) {
       const lead = options.leadTicks || 0;
-      const vel = entity.velocity || { x: 0, y: 0, z: 0 };
       const maxLead = options.maxLeadBlocks !== undefined ? options.maxLeadBlocks : 0.35;
       const lx = clamp((vel.x || 0) * lead, -maxLead, maxLead);
       const ly = clamp((vel.y || 0) * lead * 0.5, -0.35, 0.35);
@@ -97,27 +99,32 @@ class SmoothAimer {
     }
 
     const eye = this.getEyePosition();
-    const lead = options.leadTicks !== undefined ? options.leadTicks : 0.65;
-    const maxLead = options.maxLeadBlocks !== undefined ? options.maxLeadBlocks : 0.28;
-    const vel = entity.velocity || { x: 0, y: 0, z: 0 };
+    // Compensate slightly for the bot's own 1-tick strafe velocity so crosshair stays dead-center
+    // on the opponent's 3D AABB even during rapid circle-strafing
+    const selfVel = (this.bot && this.bot.entity && this.bot.entity.velocity) || { x: 0, y: 0, z: 0 };
+    const nextEyeX = eye.x + clamp((selfVel.x || 0) * 0.45, -0.18, 0.18);
+    const nextEyeZ = eye.z + clamp((selfVel.z || 0) * 0.45, -0.18, 0.18);
+
+    const lead = options.leadTicks !== undefined ? options.leadTicks : 0.75;
+    const maxLead = options.maxLeadBlocks !== undefined ? options.maxLeadBlocks : 0.30;
     const lx = clamp((vel.x || 0) * lead, -maxLead, maxLead);
-    const ly = clamp((vel.y || 0) * lead * 0.4, -0.25, 0.25);
+    const ly = clamp((vel.y || 0) * lead * 0.45, -0.28, 0.28);
     const lz = clamp((vel.z || 0) * lead, -maxLead, maxLead);
 
     const cx = pos.x + lx;
     const cy = pos.y + ly;
     const cz = pos.z + lz;
 
-    // Closest point inside inner hitbox (slightly biased toward upper chest for optimal reach & headshots)
-    const halfW = 0.22;
-    const minY = cy + 0.30;
-    const maxY = cy + Math.max(0.5, height - 0.16);
+    // Closest point strictly inside inner 0.18-radius hitbox (prevents edge whiffs under server latency)
+    const halfW = 0.18;
+    const minY = cy + 0.32;
+    const maxY = cy + Math.max(0.5, height - 0.18);
     const preferredY = clamp(eye.y, minY, maxY);
     const chestY = cy + height * 0.68;
 
-    const aimX = clamp(eye.x, cx - halfW, cx + halfW);
+    const aimX = clamp(nextEyeX, cx - halfW, cx + halfW);
     const aimY = preferredY * 0.65 + chestY * 0.35;
-    const aimZ = clamp(eye.z, cz - halfW, cz + halfW);
+    const aimZ = clamp(nextEyeZ, cz - halfW, cz + halfW);
     return new Vec3(aimX, aimY, aimZ);
   }
 

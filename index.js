@@ -527,11 +527,11 @@ class PvPBotController {
 
     if (this.combat) this.combat.stopMovement();
     if (this.ranged) this.ranged.cancel();
-    // Never interrupt an active Golden Apple / food consume when transitioning into RETREATING or HEALING!
+    // Never interrupt an active Golden Apple / food consume when transitioning between combat states!
     const preserveConsume = Boolean(
       this.survival &&
       this.survival.isConsuming &&
-      (nextState === STATES.RETREATING || nextState === STATES.HEALING)
+      (nextState === STATES.ENGAGING || nextState === STATES.RETREATING || nextState === STATES.HEALING)
     );
     if (this.survival && !preserveConsume) this.survival.stopConsumption();
     if (this.burst) this.burst.cancel();
@@ -1100,7 +1100,7 @@ class PvPBotController {
     const dist = this.bot.entity.position.distanceTo(target.position);
     const retreatDist = this.config.survival.retreatDistance || 12.0;
 
-    if (this.survival.isRecovered()) {
+    if (!this.survival.isConsuming && this.survival.isRecovered()) {
       this.transitionState(STATES.ENGAGING, 'recovered during retreat');
       return;
     }

@@ -583,6 +583,13 @@ class CombatModule {
       this.botLastDamagedTime = now;
       this.botLastHurtTime = now;
 
+      // NEVER fire sprint/jump-reset while eating or drinking — setting sprint=true mid-bite
+      // triggers NoSlow / server item-use cancel and resets Golden Apple eating to 0%!
+      const isConsuming = Boolean(this.bot.usingHeldItem || this.bot._isConsuming);
+      if (isConsuming) {
+        return;
+      }
+
       if (
         this.combatCfg.jumpResetEnabled &&
         this.bot.entity.onGround &&
@@ -1198,23 +1205,31 @@ class CombatModule {
       return;
     }
 
-    // 3. Instant/crisp hitbox-locked aim (closest point on 3D AABB in melee, predicted torso when chasing)
+    // 3. Instant/crisp hitbox-locked aim using real position-delta EMA velocity from PredictionModule
+    //    (fixes Paper/Spigot zero-entity-velocity lag on fast strafers!)
+    const targetKin = this.prediction ? this.prediction.getTargetKinematics(target) : null;
+    const aimVel = targetKin && targetKin.samples >= 2 ? targetKin.velocity : undefined;
+    const meleeLeadTicks = targetKin && targetKin.reversing
+      ? 0.35
+      : (reachDist <= 2.6 ? 0.65 : 1.05);
     const aimStatus = reachDist <= 4.2
       ? this.aimer.stepTowardsEntity(target, {
-          leadTicks: reachDist <= 2.6 ? 0.55 : 0.9,
-          maxLeadBlocks: 0.28,
-          speedMultiplier: 1.65,
-          toleranceRad: 0.34
+          velocity: aimVel,
+          leadTicks: meleeLeadTicks,
+          maxLeadBlocks: 0.30,
+          speedMultiplier: 1.85,
+          toleranceRad: 0.30
         })
       : ((predictedHitbox && predictedHitbox.torso)
           ? this.aimer.stepTowardsPoint(predictedHitbox.torso, {
-              speedMultiplier: 1.45,
-              toleranceRad: 0.34
+              speedMultiplier: 1.6,
+              toleranceRad: 0.30
             })
           : this.aimer.stepTowardsEntity(target, {
+              velocity: aimVel,
               leadTicks: 1.5,
-              speedMultiplier: 1.45,
-              toleranceRad: 0.34
+              speedMultiplier: 1.6,
+              toleranceRad: 0.30
             }));
 
     // 4. Execute W-Tap / S-Tap sprint-reset ticks OR normal predictive dynamic spacing + circle-strafing
@@ -1223,9 +1238,9 @@ class CombatModule {
       this.bot.setControlState('sprint', false);
       this.bot.setControlState('forward', false);
       this.bot.setControlState('back', this.sprintResetMode === 's-tap' && this._isBackpedalSafe());
-      this._updateCircleStrafe(spacingDist);
+      this._updateCircleStrafe(spacingDist, target, targetKin);
     } else {
-      this._updateDynamicSpacingAndStrafe(spacingDist, aimStatus, target);
+      this._updateDynamicSpacingAndStrafe(spacingDist, aimStatus, target, targetKin);
       // Immediately re-engage sprint after W-Tap / S-Tap completes to maximize knockback
       if (this.reengageSprintNextTick) {
         this.reengageSprintNextTick = false;
@@ -1498,7 +1513,7 @@ class CombatModule {
     };
   }
 
-  _updateDynamicSpacingAndStrafe(reachDist, aimStatus, target = null) {
+  _updateDynamicSpacingAndStrafe(reachDist, aimStatus, target = null, targetKin = null) {
     // HT1 Mace Anti-Underneath Spacing: NEVER walk/sprint forward underneath an airborne Mace/Elytra opponent!
     // Back out of their 4.8b drop zone and strafe hard laterally so their Mace Smash whiffs, then punish!
     if (target && target.position && this.bot && this.bot.entity && this.bot.entity.position) {
@@ -1641,21 +1656,24 @@ class CombatModule {
       }
     }
 
-    // Randomized A/D circle-strafing (or forced edge-slide when shoulder clips a block edge)
+    // Randomized + reactive counter-strafing (or forced edge-slide when shoulder clips a block edge)
     if (edgeSlideDir !== 0) {
       this.bot.setControlState('left', edgeSlideDir < 0);
       this.bot.setControlState('right', edgeSlideDir > 0);
     } else {
-      this._updateCircleStrafe(reachDist);
+      this._updateCircleStrafe(reachDist, target, targetKin);
     }
   }
 
   /**
-   * Drives unpredictable A/D circle-strafing with micro-direction changes every 400–900ms.
+   * High-tier Reactive Counter-Strafing + Unpredictable Micro-Flips:
+   * - Active up to 5.4 blocks (weaves diagonally on approach instead of running straight into crosshairs)
+   * - Counter-strafes opposite to the opponent's lateral velocity to force wide mouse whips
+   * - Snap-flips direction on combat hit exchanges (tighter 260–560ms rhythm in close melee)
    */
-  _updateCircleStrafe(reachDist) {
+  _updateCircleStrafe(reachDist, target = null, targetKin = null) {
     const now = Date.now();
-    const withinStrafeBand = reachDist <= 4.5;
+    const withinStrafeBand = reachDist <= 5.4;
 
     if (!withinStrafeBand) {
       this.bot.setControlState('left', false);
@@ -1663,16 +1681,46 @@ class CombatModule {
       return;
     }
 
-    // Micro-direction change timer (400–900ms) or obstacle avoidance flip
     const currentSafe = this._isStrafeDirectionSafe(this.strafeDirection);
-    if (now >= this.nextStrafeSwitchAt || !currentSafe) {
-      const oppositeSafe = this._isStrafeDirectionSafe(-this.strafeDirection);
+    const oppositeSafe = this._isStrafeDirectionSafe(-this.strafeDirection);
+
+    // 1. Reactive Hit-Exchange Snap-Flip: immediately snap-reverse strafe right after a melee hit/hurt
+    const recentExchange =
+      (now - (this.targetLastHurtTime || 0)) < 110 ||
+      (now - (this.botLastHurtTime || 0)) < 110;
+    const hitFlipReady = recentExchange && (now - (this._lastHitStrafeFlipAt || 0)) > 260;
+
+    // 2. Opponent-Velocity Counter-Strafe: if opponent is strafing strongly in one direction,
+    //    cross-strafe opposite to force them to whip their aim across our hitbox!
+    const lat = targetKin && typeof targetKin.lateralSpeed === 'number' ? targetKin.lateralSpeed : 0;
+    let counterDesired = 0;
+    if (reachDist <= 4.2 && Math.abs(lat) > 0.085 && (now - (this._lastCounterStrafeAt || 0)) > 340) {
+      // lat > 0 means opponent moving to our right -> strafe left (-1) to cross opposite
+      counterDesired = lat > 0 ? -1 : 1;
+    }
+
+    if (!currentSafe) {
       if (oppositeSafe) {
         this.strafeDirection = -this.strafeDirection;
-        // Occasional 1-tick micro-hesitation on flip makes trajectory harder to predict
-        this.strafePauseTicks = Math.random() < 0.25 ? 1 : 0;
       }
       this.nextStrafeSwitchAt = this._scheduleNextStrafeSwitch();
+    } else if (counterDesired !== 0 && counterDesired !== this.strafeDirection && this._isStrafeDirectionSafe(counterDesired)) {
+      this.strafeDirection = counterDesired;
+      this._lastCounterStrafeAt = now;
+      const closeMax = reachDist <= 3.4 ? 540 : 760;
+      this.nextStrafeSwitchAt = now + 260 + Math.floor(Math.random() * (closeMax - 260));
+    } else if (hitFlipReady && oppositeSafe && Math.random() < 0.65) {
+      this.strafeDirection = -this.strafeDirection;
+      this._lastHitStrafeFlipAt = now;
+      this.nextStrafeSwitchAt = now + 260 + Math.floor(Math.random() * 300);
+    } else if (now >= this.nextStrafeSwitchAt) {
+      if (oppositeSafe) {
+        this.strafeDirection = -this.strafeDirection;
+        this.strafePauseTicks = Math.random() < 0.18 ? 1 : 0;
+      }
+      const minMs = reachDist <= 3.4 ? 260 : (this.combatCfg.strafeSwitchMinMs || 400);
+      const maxMs = reachDist <= 3.4 ? 560 : (this.combatCfg.strafeSwitchMaxMs || 900);
+      this.nextStrafeSwitchAt = now + minMs + Math.floor(Math.random() * Math.max(80, maxMs - minMs));
     }
 
     if (this.strafePauseTicks > 0) {

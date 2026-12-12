@@ -697,10 +697,8 @@ const potionsFoodMethods = {
         this.isDrinkingPotion = false;
         if (!criticalAbort) return false;
       } else {
-        const useInlineStrafe =
-          typeof this._strafeKiteWhileEating === 'function' &&
-          (this.isNethPotKit() || !this.hasCombatHealing());
-        if (useInlineStrafe) {
+        // Keep strafe-kiting facing opponent while eating inline (no sprint -> zero NoSlow / eat resets)
+        if (typeof this._strafeKiteWhileEating === 'function') {
           this._strafeKiteWhileEating(target);
         } else {
           this._moveAwayWalk(target);
@@ -1175,7 +1173,9 @@ const potionsFoodMethods = {
     this.isConsuming = true;
     this.isDrinkingPotion = false;
     this.consumeStartTime = Date.now();
+    this.bot._isConsuming = true;
     this.bot.setControlState('sprint', false);
+    this.bot.setControlState('jump', false);
 
     const timeoutMs = this.survCfg.eatTimeoutMs || 3500;
     let timeoutHandle = null;
@@ -1186,6 +1186,9 @@ const potionsFoodMethods = {
         this.lastConsumeFailAt = Date.now();
         return;
       }
+
+      // Ensure sprint stays false right before activateItem/consume (prevents NoSlow eat reset)
+      this.bot.setControlState('sprint', false);
 
       await Promise.race([
         this.bot.consume(),
@@ -1204,6 +1207,7 @@ const potionsFoodMethods = {
     } finally {
       if (timeoutHandle) clearTimeout(timeoutHandle);
       this.isConsuming = false;
+      this.bot._isConsuming = false;
     }
   }
 };

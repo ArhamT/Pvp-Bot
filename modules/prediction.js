@@ -172,12 +172,32 @@ class PredictionModule {
       ? new Vec3(0, clamp(ay, -0.08, 0.08), 0)
       : new Vec3(clamp(ax, -0.05, 0.05), clamp(ay, -0.1, 0.1), clamp(az, -0.05, 0.05));
 
+    // Compute lateral (strafe) and closing speeds relative to the bot-to-target vector
+    let lateralSpeed = 0;
+    let closingSpeed = 0;
+    if (this.bot && this.bot.entity && this.bot.entity.position) {
+      const toX = latest.pos.x - this.bot.entity.position.x;
+      const toZ = latest.pos.z - this.bot.entity.position.z;
+      const toLen = Math.hypot(toX, toZ);
+      if (toLen > 0.05) {
+        const fx = toX / toLen;
+        const fz = toZ / toLen;
+        // Right vector perpendicular to bot->target forward vector: (-fz, fx)
+        const rx = -fz;
+        const rz = fx;
+        lateralSpeed = latest.vel.x * rx + latest.vel.z * rz;
+        closingSpeed = -(latest.vel.x * fx + latest.vel.z * fz);
+      }
+    }
+
     return {
       position: latest.pos.clone(),
       velocity: latest.vel.clone(),
       acceleration,
       onGround: latest.onGround,
       horizontalSpeed: hSpeed,
+      lateralSpeed,
+      closingSpeed,
       reversing,
       samples: window.length
     };
@@ -327,10 +347,15 @@ class PredictionModule {
     }
 
     if (dist <= 3.8) {
-      const hb = this.predictHitbox(target, dist <= 2.6 ? 0.6 : 1.0);
-      // Clamp horizontal lead strictly within ±0.32b of live position so melee never misses a strafing player
-      const dx = clamp(hb.feet.x - target.position.x, -0.32, 0.32);
-      const dz = clamp(hb.feet.z - target.position.z, -0.32, 0.32);
+      const kin = this.getTargetKinematics(target);
+      const lat = Math.abs(kin.lateralSpeed || 0);
+      const baseLead = kin.reversing
+        ? 0.35
+        : clamp(0.45 + lat * 2.4 + (dist > 2.6 ? 0.25 : 0), 0.4, 1.25);
+      const hb = this.predictHitbox(target, baseLead);
+      // Clamp horizontal lead strictly within ±0.30b of live position so melee never misses a strafing player
+      const dx = clamp(hb.feet.x - target.position.x, -0.30, 0.30);
+      const dz = clamp(hb.feet.z - target.position.z, -0.30, 0.30);
       const dy = clamp(hb.feet.y - target.position.y, -0.45, 0.45);
       const clampedFeet = target.position.offset(dx, dy, dz);
       const h = target.height || 1.8;
