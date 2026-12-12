@@ -227,11 +227,12 @@ class WaterBucketController {
       const waterSrc = this.findNearestWater(this.targetPos || this.bot.entity.position, 3);
 
       // If water didn't spawn after 3 ticks and we still have a full water_bucket, retry placement on next candidate!
+      const maxRetries = kind === 'cobweb' ? 3 : 2;
       if (
         stillNeeded &&
         this.elapsedTicks >= 3 &&
         !waterSrc &&
-        this.retryCount < 2 &&
+        this.retryCount < maxRetries &&
         findInventoryItem(this.bot, 'water_bucket')
       ) {
         this.retryCount++;
@@ -273,7 +274,7 @@ class WaterBucketController {
 
       if (this.ticks <= 0 || (!stillNeeded && !emptyBucket)) {
         if (stillNeeded) {
-          this.failedUntil[kind] = now + 2200;
+          this.failedUntil[kind] = now + (kind === 'cobweb' ? 200 : 2200);
         }
         this.cancel();
         return false;
@@ -295,8 +296,9 @@ class WaterBucketController {
     this.state = 'EQUIP_PLACE';
     this.placeTicks++;
 
-    if (this.placeTicks > 14) {
-      this.failedUntil[kind] = now + 2200;
+    const maxPlaceTicks = kind === 'cobweb' ? 24 : 14;
+    if (this.placeTicks > maxPlaceTicks) {
+      this.failedUntil[kind] = now + (kind === 'cobweb' ? 200 : 2200);
       this.cancel();
       return false;
     }

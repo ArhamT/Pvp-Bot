@@ -659,6 +659,137 @@ const totemShieldMethods = {
     return now < (this.shieldDisabledUntil || 0);
   },
 
+  /**
+   * Scans nearby entities for primed TNT or TNT Minecarts within blast range.
+   */
+  findNearestTntThreat(radius = 8.5) {
+    if (!this.bot || !this.bot.entity || !this.bot.entity.position || !this.bot.entities) return null;
+    const pos = this.bot.entity.position;
+    let nearest = null;
+    let bestDist = Infinity;
+
+    for (const ent of Object.values(this.bot.entities)) {
+      if (!ent || !ent.isValid || !ent.position) continue;
+      const n = String(ent.name || '').toLowerCase();
+      const d = String(ent.displayName || '').toLowerCase();
+      const isPrimedTnt =
+        n === 'tnt' ||
+        n === 'primed_tnt' ||
+        n === 'tnt_primed' ||
+        d.includes('primed tnt');
+      const isTntCart =
+        n === 'tnt_minecart' ||
+        n === 'minecart_tnt' ||
+        d.includes('tnt minecart') ||
+        (n.includes('minecart') && d.includes('tnt'));
+      if (!isPrimedTnt && !isTntCart) continue;
+
+      const maxR = isTntCart ? Math.min(radius, 7.5) : radius;
+      const dist = pos.distanceTo(ent.position);
+      if (dist <= maxR && dist < bestDist) {
+        bestDist = dist;
+        nearest = { entity: ent, pos: ent.position.clone(), dist, isMinecart: isTntCart };
+      }
+    }
+    return nearest;
+  },
+
+  /**
+   * High-priority TNT blast shield blocker:
+   * Faces the nearest primed TNT / TNT minecart and raises Shield (offhand or hotbar mainhand)
+   * to block 100% of explosion damage whenever a shield is available.
+   */
+  tickTntShield() {
+    if (
+      this.survCfg.shieldEnabled === false ||
+      !this.bot ||
+      !this.bot.entity ||
+      this.totemEquipInFlight ||
+      this.totemSwapPending ||
+      this.bot.entity.elytraFlying
+    ) {
+      if (this.shieldingForExternal === 'tnt_blast') this.lowerShield();
+      return false;
+    }
+
+    const now = Date.now();
+    if (this.isShieldOnCooldown && this.isShieldOnCooldown(now)) {
+      if (this.shieldingForExternal === 'tnt_blast') this.lowerShield();
+      return false;
+    }
+
+    const threat = this.findNearestTntThreat(8.5);
+    if (!threat) {
+      if (this.shieldingForExternal === 'tnt_blast') {
+        this.lowerShield();
+      }
+      return false;
+    }
+
+    const offhand = this.getOffhandItem();
+    const hasOffhandShield = Boolean(offhand && offhand.name === 'shield');
+    const hotbarShield = !hasOffhandShield ? this._findHotbarShield() : null;
+    if (!hasOffhandShield && !hotbarShield) {
+      if (this.shieldingForExternal === 'tnt_blast') this.lowerShield();
+      return false;
+    }
+
+    // Abort eating/drinking if a TNT blast is dangerously close so we block it instead of dying
+    if (this.isConsuming) {
+      if (threat.dist > 6.5) return false;
+      try { this.bot.deactivateItem(); } catch (_) {}
+      this.isConsuming = false;
+      this.isDrinkingPotion = false;
+    }
+
+    // Face the TNT blast origin directly so Minecraft's shield cone blocks 100% of blast damage
+    if (this.aimer && typeof this.aimer.stepTowardsPoint === 'function') {
+      this.aimer.stepTowardsPoint(threat.pos.offset(0, 0.45, 0), {
+        speedMultiplier: 3.0,
+        toleranceRad: 0.16,
+        force: true
+      });
+    }
+
+    if (typeof this.bot.setControlState === 'function') {
+      this.bot.setControlState('sprint', false);
+      this.bot.setControlState('forward', false);
+      this.bot.setControlState('back', threat.dist < 4.5);
+      this.bot.setControlState('left', false);
+      this.bot.setControlState('right', false);
+      this.bot.setControlState('jump', false);
+    }
+
+    if (!this.isShielding) {
+      if (hasOffhandShield) {
+        this.pendingMainhandShieldSlot = -1;
+        this.shieldHand = 'off-hand';
+        if (typeof this.bot.activateItem === 'function') this.bot.activateItem(true);
+      } else if (hotbarShield) {
+        // 1-tick anti-cheat-safe hotbar swap into mainhand shield (preserves offhand Totem!)
+        if (this.bot.quickBarSlot !== hotbarShield.hotbarIndex && typeof this.bot.setQuickBarSlot === 'function') {
+          if (this.prevShieldHotbarSlot < 0) {
+            this.prevShieldHotbarSlot = typeof this.bot.quickBarSlot === 'number' ? this.bot.quickBarSlot : 0;
+          }
+          this.pendingMainhandShieldSlot = hotbarShield.hotbarIndex;
+          this.bot.setQuickBarSlot(hotbarShield.hotbarIndex);
+          this.shieldingForExternal = 'tnt_blast';
+          return true;
+        }
+        this.pendingMainhandShieldSlot = -1;
+        this.shieldHand = 'main-hand';
+        if (typeof this.bot.activateItem === 'function') this.bot.activateItem(false);
+      }
+      this.isShielding = true;
+      this.shieldingForMace = false;
+      this.shieldHoldTicks = 0;
+    }
+
+    this.shieldingForExternal = 'tnt_blast';
+    this.shieldTicksRemaining = Math.max(this.shieldTicksRemaining || 0, 6);
+    return true;
+  },
+
   requestShield(reason = 'burst', ticks = 8) {
     if (this.survCfg.shieldEnabled === false || !this.bot || !this.bot.entity || this.isConsuming) return false;
     const now = Date.now();
@@ -695,6 +826,7 @@ const totemShieldMethods = {
     }
     this.shieldHand = 'off-hand';
     this.shieldingForMace = false;
+    this.shieldingForExternal = null;
     this.prevShieldHotbarSlot = -1;
     this.pendingMainhandShieldSlot = -1;
     if (this.bot && typeof this.bot.setControlState === 'function') {

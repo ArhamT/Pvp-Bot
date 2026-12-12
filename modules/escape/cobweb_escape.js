@@ -256,20 +256,26 @@ const cobwebEscapeMethods = {
       return false;
     }
 
-    // Tier 1: Water Bucket flush onto clear adjacent floor (flows into & breaks cobweb before scooping back!)
-    if (this.waterCtrl.canStart('cobweb', 500, now)) {
+    // Tier 1 (ALWAYS): Water Bucket flush onto clear adjacent floor whenever carrying a water_bucket in Overworld!
+    const hasWaterBucket = !this.waterCtrl.isInNether() && Boolean(findInventoryItem(this.bot, 'water_bucket'));
+    if (hasWaterBucket) {
       if (this.miner && this.miner.digging) this.miner.cancel();
-      this._stopCobwebMovement();
-      const pos = targetWeb.position.floored();
-      return this.waterCtrl.tick({
-        kind: 'cobweb',
-        targetPos: pos,
-        aimPoint: pos.offset(0.5, -0.02, 0.5),
-        pickupTicks: 14,
-        minFlowTicks: 2,
-        minHoldWhileNeeded: 10,
-        checkStillNeeded: () => Boolean(this.findOverlappingCobweb())
-      });
+      if (this.waterCtrl.canStart('cobweb', 0, now)) {
+        this._stopCobwebMovement();
+        const pos = targetWeb.position.floored();
+        return this.waterCtrl.tick({
+          kind: 'cobweb',
+          targetPos: pos,
+          aimPoint: pos.offset(0.5, -0.02, 0.5),
+          pickupTicks: 14,
+          minFlowTicks: 2,
+          minHoldWhileNeeded: 10,
+          checkStillNeeded: () => Boolean(this.findOverlappingCobweb())
+        });
+      }
+      // Brief retry breath between water attempts — keep walking out while waiting to place water again
+      this._applyCobwebWalkOut(exitInfo, false);
+      return true;
     }
 
     // Tier 2: Verified safe Ender Pearl escape

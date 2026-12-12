@@ -740,6 +740,13 @@ class PvPBotController {
       return;
     }
 
+    // 1c-2. Priority TNT Blast Shield Block (faces primed TNT / TNT minecart & raises shield)
+    if (!totemSwapActive && this.survival && typeof this.survival.tickTntShield === 'function' && this.survival.tickTntShield()) {
+      if (this.burst && this.burst.state !== 'IDLE') this.burst.cancel();
+      if (this.combat) this.combat.resetTransientState();
+      return;
+    }
+
     // 1d. Anti-Crystal / Anti-Anchor Defense
     if (!totemSwapActive && this.burst && this.burst.tickDefense(target)) {
       if (this.combat) this.combat.resetTransientState();
