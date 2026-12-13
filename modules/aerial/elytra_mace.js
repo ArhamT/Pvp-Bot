@@ -23,12 +23,14 @@ const elytraMaceMethods = {
     const { inWater, inLava } = this._getEnvironmentFlags();
     if (inWater || inLava) return false;
 
-    // Must carry healthy elytra, chestplate (or already wearing elytra), and mace
+    // Must carry healthy elytra and a strike weapon (Mace, or Sword/Axe in simple Elytra kits!)
     if (!this._hasElytraAvailable()) return false;
     const conserveInfo = shouldConserveElytra(this.bot, Math.min(12, this.aerialCfg.elytraConserveThreshold || 50));
     if (conserveInfo.low && conserveInfo.remaining <= 8) return false;
-    if (!this._hasChestplateAvailable()) return false;
-    if (!this._findMace()) return false;
+    const hasMace = Boolean(this._findMace());
+    const hasSimpleWeapon = hasMace || Boolean(this._findSword()) || Boolean(this._findAxe());
+    if (!hasSimpleWeapon) return false;
+    // If carrying a chestplate or wearing elytra already, allow; if neither (naked torso + elytra in inv), still allow!
 
     const minDist = this.aerialCfg.elytraMinDistance !== undefined
       ? this.aerialCfg.elytraMinDistance
@@ -39,29 +41,42 @@ const elytraMaceMethods = {
     const heightAboveTarget = pos.y - target.position.y;
     const velY = this.bot.entity.velocity ? this.bot.entity.velocity.y : 0;
 
-    // Pro High-Tier Airborne Descent Dive: coming down from any high fall (> 4.5b above target) -> glide onto opponent even without rockets!
+    // 1. Simple-Kit Airborne / High-Ground Descent Elytra Dive (NO fireworks needed!):
+    //    Falling from a hill, bridge, pillar, or Wind-Charge launch >= 3.2b above opponent -> glide onto them!
     const highDescentGlide = !this.bot.entity.onGround &&
-      velY < -0.08 &&
-      heightAboveTarget >= 4.5 &&
-      horizDist >= 4.0;
+      velY < -0.06 &&
+      heightAboveTarget >= 3.2 &&
+      horizDist >= 3.5 &&
+      horizDist <= 28.0;
     if (highDescentGlide) {
       return true;
     }
 
-    if (!this._findItemByName('firework_rocket')) return false;
-
     const now = Date.now();
     const takeoffCooldown = this.aerialCfg.elytraTakeoffCooldownMs !== undefined
       ? this.aerialCfg.elytraTakeoffCooldownMs
-      : 900;
+      : 650;
     if (this.bot.entity.onGround && (now - this.lastElytraTakeoffTime) < takeoffCooldown) {
       return false;
     }
 
-    // Never rocket-takeoff under a low ceiling
+    // Never takeoff under a low ceiling
     if (this.bot.entity.onGround && !this._hasClearSkyAbove(5)) {
       return false;
     }
+
+    const hasRocket = Boolean(this._findItemByName('firework_rocket'));
+    if (!hasRocket) {
+      // 2. Simple-Kit Wind-Charge Elytra Dive (NO fireworks!):
+      //    Launch upward with a Wind Charge, open Elytra, and glide-dive onto opponent for Mace/Crit strike!
+      const hasWindCharge = this.aerialCfg.elytraWindBoostEnabled !== false && Boolean(this._findItemByName('wind_charge'));
+      if (!hasWindCharge) return false;
+      if (!this._hasChestplateAvailable() && !this._isWearingElytra()) return false;
+      return horizDist >= 5.0 && horizDist <= 22.0 && heightAboveTarget >= -4.0;
+    }
+
+    // Rocket-powered Elytra Mace Dive (keep full chestplate swap safety when using rockets)
+    if (!hasMace || !this._hasChestplateAvailable()) return false;
 
     const heightAboveGround = this._getHeightAboveGround();
     const afterVerticalLaunch = !this.bot.entity.onGround &&
@@ -148,10 +163,13 @@ const elytraMaceMethods = {
         }
       }
 
-      // Pre-equip firework_rocket while grounded so zero swap delay happens mid-jump!
+      // Pre-equip firework_rocket (or wind_charge in simple non-rocket kits) while grounded so zero swap delay happens mid-jump!
       const rocketSel = this._findItemByName('firework_rocket');
+      const windSel = !rocketSel ? this._findItemByName('wind_charge') : null;
       if (rocketSel && !this.swappedThisTick) {
         this._equipHand(rocketSel);
+      } else if (windSel && !this.swappedThisTick) {
+        this._equipHand(windSel);
       }
 
       this.elytraEquipTicks++;
@@ -201,20 +219,23 @@ const elytraMaceMethods = {
         this.elytraGlideRetrySent = true;
       }
 
-      // Wind-Charge boost fallback when NO firework_rocket is available (packet-safe 1-tick equip settle)
+      // Wind-Charge boost in simple non-rocket Elytra kits: fire downward right after jump -> climb -> DIVE!
       if (
         !onGround &&
         !rocketSel &&
         !this.fireworkFired &&
         this.aerialCfg.elytraWindBoostEnabled !== false &&
-        this.stageTicks >= 1 &&
-        this.stageTicks <= 4 &&
+        this.stageTicks <= 5 &&
         this._findItemByName('wind_charge')
       ) {
         const windSel = this._findItemByName('wind_charge');
         const eq = this._equipHand(windSel);
-        this.aimer.stepTowardsAngles(yawToTarget, -Math.PI / 2, { force: true });
-        if (eq.ready && !eq.swapped && typeof this.bot.activateItem === 'function') {
+        const aimWc = this.aimer.stepTowardsAngles(yawToTarget, -80 * DEG_TO_RAD, {
+          speedMultiplier: 3.0,
+          toleranceRad: 0.22,
+          force: true
+        });
+        if (eq.ready && !eq.swapped && aimWc.aligned && typeof this.bot.activateItem === 'function') {
           this.bot.activateItem(false);
           this.fireworkFired = true;
           this.climbTicksAfterBoost = 0;
@@ -271,7 +292,9 @@ const elytraMaceMethods = {
         }
       }
 
+      // Simple Wind-Charge Elytra Dive: once wind-charge boost reaches peak (velY <= 0.12 or 6 ticks), enter DIVE!
       const readyToDive =
+        (!rocketSel && this.fireworkFired && (velY <= 0.12 || this.climbTicksAfterBoost >= 6)) ||
         heightAboveTarget >= 13.0 ||
         (heightAboveTarget >= 8.0 && horizDist <= 9.0 && this.climbTicksAfterBoost >= 6) ||
         this.climbTicksAfterBoost >= 16;
@@ -382,20 +405,23 @@ const elytraMaceMethods = {
     }
 
     // -----------------------------------------------------------------------
-    // Stage 5b: STRIKE_EQUIP_MACE — Equip Density Mace on next tick (skipped if already held!)
+    // Stage 5b: STRIKE_EQUIP_MACE — Equip Density Mace (or best Sword/Axe in simple kits!)
     // -----------------------------------------------------------------------
     if (this.stage === 'STRIKE_EQUIP_MACE') {
       this._aimAtTarget(target, 1, { speedMultiplier: 1.8, toleranceRad: 0.34, force: true });
       const maceSel = this._findDensityMace();
       if (maceSel) {
         this._prepareMaceWeapon(maceSel);
+      } else {
+        const meleeSel = this._findSword() || this._findAxe();
+        if (meleeSel) this._equipHand(meleeSel);
       }
       this.stage = 'STRIKE_SMASH';
       return true;
     }
 
     // -----------------------------------------------------------------------
-    // Stage 5c: STRIKE_SMASH — HT1 Density Mace Smash (<= 3.35b) + Full Charge / Attribute Swap + Instant Re-Loop
+    // Stage 5c: STRIKE_SMASH — Density Mace Smash OR Simple-Kit Falling Crit + Instant Re-Loop
     // -----------------------------------------------------------------------
     if (this.stage === 'STRIKE_SMASH') {
       if (onGround || inWater) {
@@ -410,16 +436,30 @@ const elytraMaceMethods = {
       }
 
       const maceSel = this._findDensityMace();
-      const prep = maceSel ? this._prepareMaceWeapon(maceSel) : { ready: false, swapped: false };
+      const simpleMeleeSel = !maceSel ? (this._findSword() || this._findAxe()) : null;
+      const prep = maceSel
+        ? this._prepareMaceWeapon(maceSel)
+        : (simpleMeleeSel ? this._equipHand(simpleMeleeSel) : { ready: false, swapped: false });
 
       if (
         prep.ready &&
         !prep.swapped &&
         reachDist <= reach + 0.35 &&
         aimStatus.aligned &&
-        this._isMaceChargeReady(target)
+        (maceSel ? this._isMaceChargeReady(target) : (velY < -0.05 || this._getHeightAboveGround(4) <= 1.8))
       ) {
-        this._executeMaceSmash(target, maceSel);
+        if (maceSel) {
+          this._executeMaceSmash(target, maceSel);
+        } else {
+          if (typeof this.bot.setControlState === 'function') this.bot.setControlState('sprint', false);
+          if (typeof this.bot.attack === 'function') this.bot.attack(target);
+          const now = Date.now();
+          this.lastAerialCooldownResetTime = now;
+          if (this.combat) {
+            this.combat.lastSwingTime = now;
+            this.combat.cooldownResetTime = now;
+          }
+        }
 
         if (this.aerialCfg.windBurstChainEnabled !== false && maceSel && hasItemEnchant(maceSel.item, 'wind_burst')) {
           this.mode = AERIAL_MODES.MACE_LAUNCH;

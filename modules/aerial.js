@@ -239,26 +239,38 @@ class AerialModule {
     return this.fallDistance;
   }
 
-  _isInBlockNames(pos, names) {
-    if (!this.bot || typeof this.bot.blockAt !== 'function' || !pos) return false;
-    const feetBlock = this.bot.blockAt(pos);
-    if (feetBlock && names.includes(feetBlock.name)) return true;
-    const bodyBlock = this.bot.blockAt(pos.offset(0, 0.5, 0));
-    if (bodyBlock && names.includes(bodyBlock.name)) return true;
-    return false;
-  }
-
   _getEnvironmentFlags() {
+    if (this._tickEnvFlags) return this._tickEnvFlags;
     const entity = this.bot && this.bot.entity;
     if (!entity || !entity.position) {
       return { onGround: true, inWater: false, inLava: false, inCobweb: false };
     }
     const pos = entity.position;
     const onGround = Boolean(entity.onGround);
-    const inWater = Boolean(entity.isInWater) || this._isInBlockNames(pos, ['water', 'flowing_water']);
-    const inLava = Boolean(entity.isInLava) || this._isInBlockNames(pos, ['lava', 'flowing_lava']);
-    const inCobweb = Boolean(entity.isInWeb) || this._isInBlockNames(pos, ['cobweb']);
-    return { onGround, inWater, inLava, inCobweb };
+    let inWater = Boolean(entity.isInWater);
+    let inLava = Boolean(entity.isInLava);
+    let inCobweb = Boolean(entity.isInWeb);
+
+    // Single-pass feet + body blockAt lookup (replaces 6 redundant blockAt calls per check!)
+    if ((!inWater || !inLava || !inCobweb) && typeof this.bot.blockAt === 'function') {
+      const f = this.bot.blockAt(pos);
+      const b = this.bot.blockAt(pos.offset(0, 0.5, 0));
+      const fn = f ? f.name : '';
+      const bn = b ? b.name : '';
+      if (!inWater && (fn === 'water' || fn === 'flowing_water' || bn === 'water' || bn === 'flowing_water')) {
+        inWater = true;
+      }
+      if (!inLava && (fn === 'lava' || fn === 'flowing_lava' || bn === 'lava' || bn === 'flowing_lava')) {
+        inLava = true;
+      }
+      if (!inCobweb && (fn === 'cobweb' || bn === 'cobweb')) {
+        inCobweb = true;
+      }
+    }
+
+    const flags = { onGround, inWater, inLava, inCobweb };
+    if (this._inTick) this._tickEnvFlags = flags;
+    return flags;
   }
 
   _updateFallDistance() {
@@ -348,7 +360,10 @@ class AerialModule {
   }
 
   _getInventoryItems() {
-    return getInventoryItems(this.bot);
+    if (this._tickInvItems) return this._tickInvItems;
+    const items = getInventoryItems(this.bot);
+    if (this._inTick) this._tickInvItems = items;
+    return items;
   }
 
   _getSlotItem(slotIndex) {
@@ -680,15 +695,21 @@ class AerialModule {
     }
   }
 
-  _setAirborneMove(forward, sprint = false) {
-    if (!this.bot || typeof this.bot.setControlState !== 'function') return;
-    this.bot.setControlState('forward', forward);
-    this.bot.setControlState('back', false);
-    this.bot.setControlState('sprint', sprint);
-  }
-
   tick(target) {
     this.swappedThisTick = false;
+    this._inTick = true;
+    this._tickEnvFlags = null;
+    this._tickInvItems = null;
+    try {
+      return this._tickInner(target);
+    } finally {
+      this._inTick = false;
+      this._tickEnvFlags = null;
+      this._tickInvItems = null;
+    }
+  }
+
+  _tickInner(target) {
 
     if (!this.bot || !this.bot.entity || !this.bot.entity.position) {
       return false;

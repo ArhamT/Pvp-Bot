@@ -78,41 +78,40 @@ const pearlCatchMethods = {
     }
   },
 
-  _predictProjectileLanding(startPos, startVel) {
-    const res = predictEntityProjectileLanding(this.bot, { position: startPos, velocity: startVel }, 60);
-    return res ? res.pos : startPos.clone();
-  },
-
   _solvePearlBallistics(targetPos, targetVel = null) {
     const eye = this.aimer ? this.aimer.getEyePosition() : this.bot.entity.position.offset(0, 1.62, 0);
     return solvePearlBallistics(eye, targetPos, targetVel, 60) || { yaw: 0, pitch: 0, flightTicks: 10 };
   },
 
   /**
-   * Evaluates disciplined HT1 Mace Pearl Catch triggers (NEVER spams pearls on normal jumps or short ground distances!):
-   * - Case 1 (Enemy Pearl Intercept): enemy threw an Ender Pearl landing >= 8b away -> verified safe ballistic pearl
-   *   onto their exact landing spot to punish with a Mace/Sword!
-   * - Case 2 (High-Altitude Mace Dodge Catch): genuinely high airborne (`heightAboveTarget >= 5.5` — NEVER triggered
-   *   by a normal 0.42 jump!) AND enemy dodged far out of air-steering range (`horizDist >= 6.5b`) -> verified safe
-   *   ballistic intercept pearl directly onto opponent's predicted position for a lethal Density/Breach Mace Smash!
+   * Evaluates disciplined Zero-Waste HT1 Pearl Catch triggers:
+   * - Always keeps >= 2 pearls reserved (`reserveCount: 2`) for defensive clutch/escape!
+   * - Uses PredictionModule's real position-delta EMA velocity (accurate on Paper/Spigot!)
+   * - Case 1 (Enemy Pearl Intercept): enemy threw an Ender Pearl landing >= 7.5b away -> verified
+   *   ballistic intercept landing within <= 4.0b (works with Mace OR Sword kits!).
+   * - Case 2 (High-Altitude / Missed-Smash Mace Pearl Catch): genuinely high above target OR falling fast
+   *   after overshooting a Mace smash (`horizDist 5.0..28.0b`) -> verified ballistic pearl landing <= 3.5b
+   *   from predicted opponent feet for a lethal Density/Breach Mace punish!
+   * - Case 3 (Grounded Sky-Pearl Catch): Density Mace + Wind Charge + clear sky -> ONLY when carrying
+   *   Elytra (to glide across 6.5..16b) OR within non-elytra air-steer range (<= 6.5b) so pearls are NEVER wasted!
    */
   _evaluatePearlCatchTrigger(target) {
     if (this.aerialCfg.pearlCatchEnabled === false) return null;
     if (!target || !target.isValid || !this.bot || !this.bot.entity) return null;
     // Never aggressively pearl-catch at low HP (conserve pearls for defensive escape)
-    if (this.bot.health < 10) return null;
+    if (this.bot.health < 11) return null;
 
     const now = Date.now();
-    const cooldownMs = this.aerialCfg.pearlCatchCooldownMs !== undefined ? this.aerialCfg.pearlCatchCooldownMs : 5500;
+    const cooldownMs = this.aerialCfg.pearlCatchCooldownMs !== undefined ? this.aerialCfg.pearlCatchCooldownMs : 4200;
     if ((now - this.lastPearlCatchTime) < cooldownMs) return null;
-    if (!canThrowPearl(this.bot, { emergency: false, reserveCount: 2, cooldownMs: Math.min(3000, cooldownMs), now })) {
+    if (!canThrowPearl(this.bot, { emergency: false, reserveCount: 2, cooldownMs: Math.min(2800, cooldownMs), now })) {
       return null;
     }
 
     const { onGround, inWater, inLava, inCobweb } = this._getEnvironmentFlags();
     if (inWater || inLava || inCobweb) return null;
 
-    if (!this._findItemByName('ender_pearl') || !this._findMace(true)) return null;
+    if (!this._findItemByName('ender_pearl')) return null;
 
     const pos = this.bot.entity.position;
     const eyePos = this.aimer ? this.aimer.getEyePosition() : pos.offset(0, 1.62, 0);
@@ -123,9 +122,9 @@ const pearlCatchMethods = {
 
     const minHeight = Math.max(4.5, this.aerialCfg.pearlCatchMinHeight !== undefined ? this.aerialCfg.pearlCatchMinHeight : 4.5);
     const minHoriz = Math.max(5.0, this.aerialCfg.pearlCatchMinHorizDist !== undefined ? this.aerialCfg.pearlCatchMinHorizDist : 5.0);
-    const maxDist = this.aerialCfg.pearlCatchMaxDist !== undefined ? this.aerialCfg.pearlCatchMaxDist : 48.0;
+    const maxDist = this.aerialCfg.pearlCatchMaxDist !== undefined ? this.aerialCfg.pearlCatchMaxDist : 42.0;
 
-    // Case 1: Intercept a genuine enemy-thrown Ender Pearl landing far away (>= 7.0b) with verified safe flight arc
+    // Case 1: Intercept a genuine enemy-thrown Ender Pearl landing far away (>= 7.5b) with tight verified landing
     if (
       this.trackedEnemyPearl &&
       this.trackedEnemyPearl.resolved &&
@@ -134,11 +133,11 @@ const pearlCatchMethods = {
     ) {
       const catchPos = this.trackedEnemyPearl.landingPos;
       const catchDist = pos.distanceTo(catchPos);
-      if (catchDist >= 7.0 && catchDist <= maxDist && isSafePearlLanding(this.bot, catchPos, { maxDrop: 4 })) {
+      if (catchDist >= 7.5 && catchDist <= maxDist && isSafePearlLanding(this.bot, catchPos, { maxDrop: 4 })) {
         const sol = solvePearlBallistics(eyePos, catchPos, null, 65);
         if (sol) {
           const sim = simulatePearlFlight(this.bot, eyePos, sol.yaw, sol.pitch, 65);
-          if (sim.hit && isSafePearlLanding(this.bot, sim.pos, { maxDrop: 4 }) && sim.pos.distanceTo(catchPos) <= 5.5) {
+          if (sim.hit && isSafePearlLanding(this.bot, sim.pos, { maxDrop: 4 }) && sim.pos.distanceTo(catchPos) <= 4.0) {
             return {
               reason: 'enemy_pearl_intercept',
               catchPos: catchPos.clone(),
@@ -149,16 +148,25 @@ const pearlCatchMethods = {
       }
     }
 
-    // Case 2: High-Altitude Mace Dodge Catch (ONLY when genuinely high above target — NEVER on a normal jump!)
+    // Cases 2 & 3 require a Mace
+    if (!this._findMace(true)) return null;
+
+    const targetKin = this.prediction ? this.prediction.getTargetKinematics(target) : null;
+    const realTargetVel = (targetKin && targetKin.samples >= 2) ? targetKin.velocity : (target.velocity || null);
+
+    // Case 2: High-Altitude Mace Dodge Catch OR Missed-Smash Mid-Air Pearl Catch
     if (!onGround) {
+      const velY = this.bot.entity.velocity ? this.bot.entity.velocity.y : 0;
       const genuinelyHigh = heightAboveTarget >= minHeight && (this.fallDistance >= 2.0 || heightAboveTarget >= 5.5);
-      if (genuinelyHigh && horizDist >= minHoriz && horizDist <= maxDist) {
+      const missedSmashFall = velY < -0.25 && this.fallDistance >= 4.5 && this._getHeightAboveGround(8) >= 3.5;
+      if ((genuinelyHigh || missedSmashFall) && horizDist >= minHoriz && horizDist <= Math.min(28.0, maxDist)) {
         const pred = this._getPredictedPosition(target, 3);
-        const aimPos = pred.offset(0, 1.0, 0);
-        const sol = solvePearlBallistics(eyePos, aimPos, target.velocity || null, 65);
+        const aimPos = pred.offset(0, 0.35, 0);
+        const sol = solvePearlBallistics(eyePos, aimPos, realTargetVel, 60);
         if (sol) {
-          const sim = simulatePearlFlight(this.bot, eyePos, sol.yaw, sol.pitch, 65);
-          if (sim.hit && isSafePearlLanding(this.bot, sim.pos, { maxDrop: 4 }) && sim.pos.distanceTo(pred) < horizDist * 0.65) {
+          const sim = simulatePearlFlight(this.bot, eyePos, sol.yaw, sol.pitch, 60);
+          const landingErr = sim.hit ? sim.pos.distanceTo(pred) : Infinity;
+          if (sim.hit && isSafePearlLanding(this.bot, sim.pos, { maxDrop: 4 }) && landingErr <= 3.5 && landingErr < horizDist * 0.55) {
             return {
               reason: 'windburst_self_pearl_catch',
               catchPos: aimPos,
@@ -171,24 +179,26 @@ const pearlCatchMethods = {
     }
 
     // Case 3: HT1 Vertical Wind-Charge Sky-Pearl Catch (grounded):
-    // Throw Pearl straight up (+90°) -> Shoot Wind Charge straight up (+90°) -> teleport 16–22b in sky -> Density Mace Smash!
-    // Strictly gated to Density Mace + Wind Charge + clear sky + mid-range (7.5..15b) + healthy HP (>=13) so it NEVER spams!
+    // Only trigger when we can ACTUALLY reach the opponent from the sky (has Elytra OR within 6.5b air-steer)!
     const densityMace = this._findDensityMace();
     const hasDensity = Boolean(densityMace && densityMace.isDensity);
     const hasWindCharge = Boolean(
       this.aerialCfg.pearlWindInterceptEnabled !== false &&
       this._findItemByName('wind_charge')
     );
-    const groundMinDist = this.aerialCfg.groundPearlCatchMinDist !== undefined ? this.aerialCfg.groundPearlCatchMinDist : 7.5;
-    const groundMaxDist = this.aerialCfg.groundPearlCatchMaxDist !== undefined ? this.aerialCfg.groundPearlCatchMaxDist : 16.0;
-    const groundCooldownMs = this.aerialCfg.groundPearlCatchCooldownMs !== undefined ? this.aerialCfg.groundPearlCatchCooldownMs : 8000;
+    const hasElytra = this._hasElytraAvailable();
+    const groundMinDist = this.aerialCfg.groundPearlCatchMinDist !== undefined ? this.aerialCfg.groundPearlCatchMinDist : 6.5;
+    const groundMaxDist = hasElytra
+      ? (this.aerialCfg.groundPearlCatchMaxDist !== undefined ? this.aerialCfg.groundPearlCatchMaxDist : 16.0)
+      : 6.8;
+    const groundCooldownMs = this.aerialCfg.groundPearlCatchCooldownMs !== undefined ? this.aerialCfg.groundPearlCatchCooldownMs : 7500;
     if (
       onGround &&
       hasDensity &&
       hasWindCharge &&
       this.bot.health >= 13 &&
       (now - this.lastPearlCatchTime) >= groundCooldownMs &&
-      horizDist >= groundMinDist &&
+      horizDist >= (hasElytra ? groundMinDist : 3.5) &&
       horizDist <= groundMaxDist &&
       Math.abs(heightAboveTarget) <= 4.0 &&
       this._hasClearSkyAbove(12)
@@ -282,9 +292,12 @@ const pearlCatchMethods = {
         const targetPos = (this.pearlCatchLandingTarget.useTargetVel && target && target.isValid)
           ? target.position.offset(0, 0.3, 0)
           : this.pearlCatchLandingTarget.catchPos;
-        const targetVel = (this.pearlCatchLandingTarget.useTargetVel && target && target.velocity)
-          ? target.velocity
+        const targetKin = (this.pearlCatchLandingTarget.useTargetVel && target && this.prediction)
+          ? this.prediction.getTargetKinematics(target)
           : null;
+        const targetVel = (targetKin && targetKin.samples >= 2)
+          ? targetKin.velocity
+          : ((this.pearlCatchLandingTarget.useTargetVel && target && target.velocity) ? target.velocity : null);
         const sol = this._solvePearlBallistics(targetPos, targetVel);
         aimYaw = sol.yaw;
         aimPitch = sol.pitch;

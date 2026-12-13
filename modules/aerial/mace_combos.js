@@ -47,7 +47,7 @@ const maceComboMethods = {
     if (!onGround || inWater || inLava) return false;
 
     const now = Date.now();
-    const cooldown = this.aerialCfg.maceLaunchCooldownMs || 1800;
+    const cooldown = this.aerialCfg.maceLaunchCooldownMs !== undefined ? this.aerialCfg.maceLaunchCooldownMs : 650;
     if ((now - this.lastMaceLaunchTime) < cooldown) return false;
 
     const pos = this.bot.entity.position;
@@ -56,14 +56,14 @@ const maceComboMethods = {
     const horizDist = Math.hypot(dx, dz);
     const enemyAbove = target.position.y - pos.y;
     const dist = pos.distanceTo(target.position);
-    if (dist < 2.2 || dist > 13.0) return false;
+    if (dist < 1.6 || dist > 14.5) return false;
 
     // HT1 Anti-Underneath Guard: NEVER Wind-Charge straight up underneath a higher airborne opponent!
     // (That hands them a free Density Mace one-shot. Let Anti-Air Wind Charge / lateral evade make them whiff first!)
     if (enemyAbove >= 1.6 && horizDist < 5.5) return false;
 
     if (!this._findMace(true) || !this._findItemByName('wind_charge')) return false;
-    if (!this._hasClearSkyAbove(5)) return false;
+    if (!this._hasClearSkyAbove(4)) return false;
 
     return true;
   },
@@ -103,17 +103,16 @@ const maceComboMethods = {
     const yawToTarget = Math.atan2(-dx, -dz);
 
     // Compute angled downward pitch so Wind Charge propels us UP AND OVER the opponent (never under them!):
-    // Close (<3.6b): back-step diagonal + -84° vertical launch so we out-height & flank them!
-    // Mid (3.6-7b): -79° forward-up arc; Far (>7b): -74° forward arc
-    const tooCloseToUnder = horizDist < 3.6;
-    const launchPitchDeg = tooCloseToUnder ? -84 : (horizDist < 7.0 ? -79 : -74);
+    // Close (<3.4b): back-step diagonal + -83° vertical launch; Mid (3.4-7.5b): -77° forward-up; Far (>7.5b): -71°
+    const tooCloseToUnder = horizDist < 3.4;
+    const launchPitchDeg = tooCloseToUnder ? -83 : (horizDist < 7.5 ? -77 : -71);
     const launchPitchRad = launchPitchDeg * DEG_TO_RAD;
 
-    // Stage 1: Anti-cheat-safe Flank/Sprint-Jump + Wind Charge Pre-Equip (1-tick settle before airborne fire!)
+    // Stage 1: Fast 1-tick Flank/Sprint-Jump + Wind Charge Pre-Equip (fires right at jump apex for max 9-11b height!)
     if (this.stage === 'JUMP_INIT') {
       this.maceJumpTicks++;
       const windSel = this._findItemByName('wind_charge');
-      if (!windSel || this.maceJumpTicks > 12) {
+      if (!windSel || this.maceJumpTicks > 8) {
         this.cancel();
         return false;
       }
@@ -125,14 +124,13 @@ const maceComboMethods = {
       }
 
       const eq = this._equipHand(windSel);
-      this.aimer.stepTowardsAngles(yawToTarget, launchPitchRad, {
-        speedMultiplier: 2.6,
-        toleranceRad: 0.18,
+      const aimStatus = this.aimer.stepTowardsAngles(yawToTarget, launchPitchRad, {
+        speedMultiplier: 3.0,
+        toleranceRad: 0.22,
         force: true
       });
 
       if (typeof this.bot.setControlState === 'function') {
-        // When close (<3.6b), step back-diagonal on jump instead of sprinting straight underneath the opponent!
         this.bot.setControlState('forward', !tooCloseToUnder);
         this.bot.setControlState('back', tooCloseToUnder);
         this.bot.setControlState('left', tooCloseToUnder && (this.stageTicks % 2 === 0));
@@ -141,17 +139,32 @@ const maceComboMethods = {
         this.bot.setControlState('jump', onGround);
       }
 
-      // Transition to airborne WIND_CHARGE_LAUNCH once jump begins & slot swap settled
-      if (eq.ready && !eq.swapped && (!onGround || this.maceJumpTicks >= 2)) {
+      // If already airborne, settled, and pitched down -> fire immediately on peak takeoff velocity (0 extra delay!)
+      if (eq.ready && !eq.swapped && !onGround && aimStatus.aligned && aimStatus.pitchErrorDeg <= 18) {
+        if (typeof this.bot.setControlState === 'function') {
+          this.bot.setControlState('jump', false);
+        }
+        if (typeof this.bot.activateItem === 'function') {
+          this.bot.activateItem(false);
+        }
+        this.lastMaceLaunchTime = Date.now();
+        this.stage = 'AIRBORNE_DESCENT';
+        this.stageTicks = 0;
+        this.spearLaunchTicks = 0;
+        return true;
+      }
+
+      // Otherwise transition to WIND_CHARGE_LAUNCH as soon as equip settles or jump starts
+      if (eq.ready && !eq.swapped && (!onGround || this.maceJumpTicks >= 1)) {
         this.stage = 'WIND_CHARGE_LAUNCH';
         this.stageTicks = 0;
       }
       return true;
     }
 
-    // Stage 2: Fire server-synced angled Wind Charge while airborne right after jump (+3–4b extra launch height!)
+    // Stage 2: Fire server-synced angled Wind Charge right after jump (no aim-stall drift!)
     if (this.stage === 'WIND_CHARGE_LAUNCH') {
-      if (this.stageTicks > 12) {
+      if (this.stageTicks > 7) {
         this.cancel();
         return false;
       }
@@ -163,11 +176,11 @@ const maceComboMethods = {
 
       const eq = this._equipHand(windSel);
       const aimStatus = this.aimer.stepTowardsAngles(yawToTarget, launchPitchRad, {
-        speedMultiplier: 2.8,
-        toleranceRad: 0.18,
+        speedMultiplier: 3.0,
+        toleranceRad: 0.22,
         force: true,
         requireServerSync: true,
-        syncThresholdRad: 0.20
+        syncThresholdRad: 0.28
       });
 
       if (typeof this.bot.setControlState === 'function') {
@@ -176,7 +189,7 @@ const maceComboMethods = {
         this.bot.setControlState('back', tooCloseToUnder);
       }
 
-      if (eq.ready && !eq.swapped && aimStatus.aligned && aimStatus.pitchErrorDeg <= 14) {
+      if (eq.ready && !eq.swapped && aimStatus.aligned && aimStatus.pitchErrorDeg <= 18) {
         if (typeof this.bot.activateItem === 'function') {
           this.bot.activateItem(false);
         }
@@ -201,16 +214,16 @@ const maceComboMethods = {
         return this._tickPearlCatch(target);
       }
 
-      // Detected Wind Burst sky-bounce (upward velocity spike or sustained height) -> chain next descent!
-      if (!onGround && velY > 0.35 && this.aerialCfg.windBurstChainEnabled !== false) {
+      // Detected Wind Burst I/II/III sky-bounce (upward velocity spike) -> chain next descent immediately!
+      if (!onGround && velY > 0.28 && this.aerialCfg.windBurstChainEnabled !== false) {
         this.fallDistance = 0;
         this.stage = 'AIRBORNE_DESCENT';
         this.stageTicks = 0;
-        this.spearLaunchTicks = 2;
+        this.spearLaunchTicks = 1;
         return true;
       }
 
-      if (onGround || inWater || this.windBurstBounceTicks >= 6) {
+      if (onGround || inWater || this.windBurstBounceTicks >= 5) {
         this.windBurstChainCount = 0;
         this.stage = 'SWORD_RESTORE';
         return this._tickSwordRestore();
@@ -225,7 +238,13 @@ const maceComboMethods = {
         this.bot.setControlState('jump', false);
       }
 
-      if ((onGround || inWater) && this.spearLaunchTicks > 3) {
+      if ((onGround || inWater) && this.spearLaunchTicks > 2) {
+        this.windBurstChainCount = 0;
+        this.stage = 'SWORD_RESTORE';
+        return this._tickSwordRestore();
+      }
+      // Fast exit if Wind Charge launch fizzled without gaining meaningful height
+      if (this.spearLaunchTicks >= 5 && velY < 0.05 && this.fallDistance < 1.3 && this._getHeightAboveGround(4) < 1.8) {
         this.windBurstChainCount = 0;
         this.stage = 'SWORD_RESTORE';
         return this._tickSwordRestore();
@@ -264,8 +283,8 @@ const maceComboMethods = {
             prep.ready &&
             !prep.swapped &&
             this.fallDistance >= minFall &&
-            reachDist <= reach + 0.15 &&
-            (aimStatus.aligned || aimStatus.yawErrorDeg < 30) &&
+            reachDist <= reach + 0.20 &&
+            (aimStatus.aligned || aimStatus.yawErrorDeg < 35) &&
             this._isMaceChargeReady(target)
           ) {
             this._executeMaceSmash(target, maceSel);
