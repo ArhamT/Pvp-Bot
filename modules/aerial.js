@@ -281,12 +281,17 @@ class AerialModule {
 
     if (onGround || inWater || inCobweb) {
       this.fallDistance = 0;
+      this.launchPeakY = pos.y;
       this.lastY = pos.y;
       return;
     }
     if (inLava) {
       this.lastY = pos.y;
       return;
+    }
+
+    if (this.launchPeakY === null || this.launchPeakY === undefined || pos.y > this.launchPeakY) {
+      this.launchPeakY = pos.y;
     }
 
     if (this.lastY !== null) {
@@ -418,12 +423,26 @@ class AerialModule {
     return found ? { item: found.item, hotbarIndex: found.quickBarSlot } : null;
   }
 
-  _findMace(preferWindBurst = true) {
+  _getEffectiveFallHeight(target = null) {
+    let effective = this.fallDistance || 0;
+    if (target && target.position) {
+      if (typeof this.launchPeakY === 'number') {
+        effective = Math.max(effective, this.launchPeakY - target.position.y);
+      }
+      if (this.bot && this.bot.entity && this.bot.entity.position) {
+        effective = Math.max(effective, this.bot.entity.position.y - target.position.y);
+      }
+    }
+    return effective;
+  }
+
+  _findMace(preferWindBurst = true, target = null) {
     const map = this._getWeaponEnchantments();
     const minDensityFall = this.aerialCfg.densityMinFallDistance !== undefined
       ? this.aerialCfg.densityMinFallDistance
-      : 4.0;
-    return selectMaceForFall(this.fallDistance, map, {
+      : 3.5;
+    const effectiveFall = this._getEffectiveFallHeight(target);
+    return selectMaceForFall(effectiveFall, map, {
       preferWindBurst: preferWindBurst && this.aerialCfg.windBurstChainEnabled !== false,
       densityMinFallDistance: minDensityFall
     });

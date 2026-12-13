@@ -231,7 +231,7 @@
     "stunSlamRange": 4.8,
     "maceLaunchEnabled": true,
     "maceLaunchCooldownMs": 650,
-    "densityMinFallDistance": 4.0,
+    "densityMinFallDistance": 3.5,
     "maceMinChargeRatio": 0.85,
     "maceAttributeSwap": true,
     "macePreEquipOnAscent": true,

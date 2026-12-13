@@ -35,9 +35,11 @@ const maceComboMethods = {
     const minFall = this.aerialCfg.stunSlamMinFallDistance !== undefined
       ? this.aerialCfg.stunSlamMinFallDistance
       : 1.8;
-    if (velY >= -0.05 || this.fallDistance < minFall) return false;
-    if (!this._findMace(true)) return false;
-    return this.bot.entity.position.distanceTo(target.position) <= 6.5;
+    const heightAboveTarget = this.bot.entity.position.y - target.position.y;
+    if (velY >= -0.05) return false;
+    if (this.fallDistance < minFall && heightAboveTarget < 3.2) return false;
+    if (!this._findMace(true, target)) return false;
+    return this.bot.entity.position.distanceTo(target.position) <= 7.5;
   },
 
   _canStartMaceLaunch(target) {
@@ -269,17 +271,30 @@ const maceComboMethods = {
         ? this.aerialCfg.stunSlamMinFallDistance
         : 1.8;
       const preferWb = this.aerialCfg.windBurstChainEnabled !== false;
-      const maceSel = this._findMace(preferWb);
+      // Pass `target` so effective fall height (peakY - targetY) selects Density Mace even from 4-block height!
+      const maceSel = this._findMace(preferWb, target);
 
       if (velY < -0.05) {
         if (this._tryEnterStunSlam(target, minFall)) {
           return this._tickStunSlam(target);
         }
 
-        // Branch B: Density (>=5b) / Breach (<5b) Mace Smash with full recharge + HT1 Attribute Swap
+        // Branch B: Density (>=3.5-4b height) / Breach (<3.5b) Mace Smash with HT1 Late-Smash maximizer!
         if (maceSel) {
           const prep = this._prepareMaceWeapon(maceSel);
+          const heightAboveTarget = pos.y - target.position.y;
+          const heightAboveGround = this._getHeightAboveGround(8);
+          // HT1 Late-Smash: when using Density Mace from >= 3.5b height, hold smash 1-3 ticks if still high
+          // above target's head so we gain maximum fallDistance (+2-3 extra blocks of Density V damage!)
+          const waitForMaxDensity = Boolean(
+            maceSel.isDensity &&
+            heightAboveTarget > 2.35 &&
+            heightAboveGround > 2.35 &&
+            reachDist > 2.35 &&
+            horizDist < 2.2
+          );
           if (
+            !waitForMaxDensity &&
             prep.ready &&
             !prep.swapped &&
             this.fallDistance >= minFall &&
@@ -289,7 +304,7 @@ const maceComboMethods = {
           ) {
             this._executeMaceSmash(target, maceSel);
             this.windBurstChainCount++;
-            this.stage = 'WIND_BURST_BOUNCE';
+            this.stage = maceSel.isWindBurst ? 'WIND_BURST_BOUNCE' : 'SWORD_RESTORE';
             this.stageTicks = 0;
             this.windBurstBounceTicks = 0;
             return true;
