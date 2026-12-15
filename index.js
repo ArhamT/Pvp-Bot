@@ -930,14 +930,28 @@ class PvPBotController {
     }
 
     const arenaMode = this._detectArenaMode();
-    if (this._isPlayerInFfaSafeZone(target, arenaMode)) {
+    const targetSz = this._updateFfaSafeZoneTracking(target, arenaMode);
+    if (targetSz.inSafeZone) {
       const alt = this._pickEngageableTarget('FFA', engageRange);
       if (alt && alt.entity.id !== target.id) {
         this._engageTarget(alt.entity, 'target entered red_wool safe zone, switching');
         return;
       }
-      this._clearTargetState();
-      this.transitionState(STATES.IDLE, 'target entered FFA red_wool safe zone');
+      if (targetSz.ignored) {
+        this.log(`Ignoring ${target.username || 'opponent'} (in FFA safezone for >= 10s) until they leave or another player is out.`);
+        this._clearTargetState();
+        this.transitionState(STATES.IDLE, 'target in FFA safezone for 10s — ignoring');
+        return;
+      }
+      // Within 10s window and no other player is outside: wait outside the safezone border without chasing in
+      if (this.redWoolZone && this.redWoolZone.tick(null, { allowSprint: true })) {
+        if (this.combat) this.combat.resetTransientState();
+        return;
+      }
+      if (this.combat) this.combat.stopMovement();
+      if (this.aimer && target.position) {
+        this.aimer.stepTowardsEntity(target, { speedMultiplier: 1.2, force: false });
+      }
       return;
     }
 

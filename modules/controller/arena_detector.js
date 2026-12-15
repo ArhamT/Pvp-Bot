@@ -342,6 +342,60 @@ const arenaDetectorMethods = {
     return 'LOBBY';
   },
 
+  _getFfaSafeZonePlayerKey(playerEntity) {
+    if (!playerEntity) return null;
+    if (playerEntity.username) return String(playerEntity.username).toLowerCase();
+    if (playerEntity.id !== undefined) return `entity#${playerEntity.id}`;
+    return null;
+  },
+
+  /**
+   * Tracks how long an FFA player stays inside the safezone.
+   * Once inside for `safeZoneIgnoreMs` (default 10s), marks them ignored until they exit the safezone.
+   */
+  _updateFfaSafeZoneTracking(playerEntity, arenaMode = null, now = Date.now()) {
+    if (!this._ffaSafeZoneSince) this._ffaSafeZoneSince = new Map();
+    if (!this._ffaSafeZoneIgnored) this._ffaSafeZoneIgnored = new Set();
+
+    const key = this._getFfaSafeZonePlayerKey(playerEntity);
+    const inSafeZone = this._isPlayerInFfaSafeZone(playerEntity, arenaMode);
+    if (!key) {
+      return { inSafeZone, durationMs: 0, ignored: false };
+    }
+
+    if (!inSafeZone) {
+      this._ffaSafeZoneSince.delete(key);
+      this._ffaSafeZoneIgnored.delete(key);
+      return { inSafeZone: false, durationMs: 0, ignored: false };
+    }
+
+    if (!this._ffaSafeZoneSince.has(key)) {
+      this._ffaSafeZoneSince.set(key, now);
+      if (this._ffaSafeZoneSince.size > 64) {
+        for (const [k, ts] of this._ffaSafeZoneSince.entries()) {
+          if ((now - ts) > 300000) {
+            this._ffaSafeZoneSince.delete(k);
+            this._ffaSafeZoneIgnored.delete(k);
+          }
+        }
+      }
+    }
+
+    const durationMs = now - this._ffaSafeZoneSince.get(key);
+    const ignoreMs = (this.config && this.config.redWoolZone && typeof this.config.redWoolZone.safeZoneIgnoreMs === 'number')
+      ? this.config.redWoolZone.safeZoneIgnoreMs
+      : 10000;
+    if (durationMs >= ignoreMs) {
+      this._ffaSafeZoneIgnored.add(key);
+    }
+
+    return {
+      inSafeZone: true,
+      durationMs,
+      ignored: this._ffaSafeZoneIgnored.has(key)
+    };
+  },
+
   _isPlayerInFfaSafeZone(playerEntity, arenaMode = null) {
     if (!playerEntity || !playerEntity.position || !this.redWoolZone) return false;
     if (this.inDuelArena || this.pendingDuelReady || arenaMode === 'DUELS') return false;
@@ -350,10 +404,12 @@ const arenaDetectorMethods = {
 
   _pickEngageableTarget(arenaMode, maxRange) {
     const nearby = this._listNearbyPlayers();
+    const now = Date.now();
     for (let i = 0; i < nearby.length; i++) {
       const candidate = nearby[i];
       if (candidate.dist > maxRange) break;
-      if (this._isPlayerInFfaSafeZone(candidate.entity, arenaMode)) continue;
+      const sz = this._updateFfaSafeZoneTracking(candidate.entity, arenaMode, now);
+      if (sz.inSafeZone || sz.ignored) continue;
       return candidate;
     }
     return null;
