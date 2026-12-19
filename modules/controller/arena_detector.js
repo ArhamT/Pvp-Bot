@@ -312,7 +312,7 @@ const arenaDetectorMethods = {
   _detectArenaMode() {
     if (!this.bot || !this.bot.entity) return 'LOBBY';
     if (this._hasLobbyMenuItems()) return 'LOBBY';
-    if (this.inDuelArena || this.pendingDuelReady) return 'DUELS';
+    if (this.pendingDuelReady) return 'DUELS';
 
     const hasKit = this._hasCombatKit();
     const pos = this.bot.entity.position;
@@ -325,17 +325,25 @@ const arenaDetectorMethods = {
       )
     );
 
+    // Always prefer FFA whenever a red_wool safezone is detected (prevents stale inDuelArena from disabling safezone ignore!)
     if (this.inFfaArena || (hasKit && (botInRedWool || knownRedWool))) {
+      this.inDuelArena = false;
+      this.inFfaArena = true;
       return 'FFA';
     }
 
+    const nearby = this._listNearbyPlayers();
+    if (hasKit && this.redWoolZone && nearby.some((p) => this.redWoolZone.isPositionInSafeZone(p.entity.position))) {
+      this.inDuelArena = false;
+      this.inFfaArena = true;
+      return 'FFA';
+    }
+
+    if (this.inDuelArena) return 'DUELS';
+
     const recentlyEndedDuel = (Date.now() - this.duelEndedAt) < 10000;
     if (hasKit && !recentlyEndedDuel) {
-      const nearby = this._listNearbyPlayers();
       if (nearby.length >= 3) return 'FFA';
-      if (this.redWoolZone && nearby.some((p) => this.redWoolZone.isPositionInSafeZone(p.entity.position))) {
-        return 'FFA';
-      }
       if (nearby.length >= 1) return 'DUELS';
     }
 
@@ -350,12 +358,29 @@ const arenaDetectorMethods = {
   },
 
   /**
+   * Marks a player as FFA safezone-ignored (e.g., camped in WorldGuard PvP-deny safezone for 10s)
+   * until they move >= 4.5 blocks away from the safezone spot or leave the red_wool zone.
+   */
+  _markFfaSafeZoneIgnored(playerEntity, pos = null) {
+    if (!this._ffaSafeZoneIgnored) this._ffaSafeZoneIgnored = new Set();
+    if (!this._ffaSafeZoneIgnoredPos) this._ffaSafeZoneIgnoredPos = new Map();
+    const key = this._getFfaSafeZonePlayerKey(playerEntity);
+    if (!key) return;
+    this._ffaSafeZoneIgnored.add(key);
+    const anchor = pos || (playerEntity && playerEntity.position ? playerEntity.position.clone() : null);
+    if (anchor) {
+      this._ffaSafeZoneIgnoredPos.set(key, anchor);
+    }
+  },
+
+  /**
    * Tracks how long an FFA player stays inside the safezone.
    * Once inside for `safeZoneIgnoreMs` (default 10s), marks them ignored until they exit the safezone.
    */
   _updateFfaSafeZoneTracking(playerEntity, arenaMode = null, now = Date.now()) {
     if (!this._ffaSafeZoneSince) this._ffaSafeZoneSince = new Map();
     if (!this._ffaSafeZoneIgnored) this._ffaSafeZoneIgnored = new Set();
+    if (!this._ffaSafeZoneIgnoredPos) this._ffaSafeZoneIgnoredPos = new Map();
 
     const key = this._getFfaSafeZonePlayerKey(playerEntity);
     const inSafeZone = this._isPlayerInFfaSafeZone(playerEntity, arenaMode);
@@ -364,6 +389,14 @@ const arenaDetectorMethods = {
     }
 
     if (!inSafeZone) {
+      // If they were ignored via PvP-deny fallback (no red_wool), keep ignored until they move >= 4.5b away!
+      const anchor = this._ffaSafeZoneIgnoredPos.get(key);
+      if (anchor && playerEntity && playerEntity.position) {
+        if (playerEntity.position.distanceTo(anchor) < 4.5) {
+          return { inSafeZone: true, durationMs: 10000, ignored: true };
+        }
+        this._ffaSafeZoneIgnoredPos.delete(key);
+      }
       this._ffaSafeZoneSince.delete(key);
       this._ffaSafeZoneIgnored.delete(key);
       return { inSafeZone: false, durationMs: 0, ignored: false };
@@ -376,6 +409,7 @@ const arenaDetectorMethods = {
           if ((now - ts) > 300000) {
             this._ffaSafeZoneSince.delete(k);
             this._ffaSafeZoneIgnored.delete(k);
+            this._ffaSafeZoneIgnoredPos.delete(k);
           }
         }
       }
@@ -398,16 +432,24 @@ const arenaDetectorMethods = {
 
   _isPlayerInFfaSafeZone(playerEntity, arenaMode = null) {
     if (!playerEntity || !playerEntity.position || !this.redWoolZone) return false;
-    if (this.inDuelArena || this.pendingDuelReady || arenaMode === 'DUELS') return false;
+    if (this.pendingDuelReady) return false;
+    if (arenaMode === 'DUELS' && !this.redWoolZone.hasKnownZone()) return false;
     return Boolean(this.redWoolZone.isPositionInSafeZone(playerEntity.position));
   },
 
-  _pickEngageableTarget(arenaMode, maxRange) {
-    const nearby = this._listNearbyPlayers();
+  _pickEngageableTarget(arenaMode, maxRange, options = {}) {
+    const nearby = this._listNearbyPlayers(Boolean(options.forceRefresh));
     const now = Date.now();
+    const excludeId = options.excludeEntityId !== undefined && options.excludeEntityId !== null
+      ? options.excludeEntityId
+      : null;
+    const excludeNameLower = options.excludeName ? String(options.excludeName).toLowerCase() : null;
+
     for (let i = 0; i < nearby.length; i++) {
       const candidate = nearby[i];
       if (candidate.dist > maxRange) break;
+      if (excludeId !== null && candidate.entity && candidate.entity.id === excludeId) continue;
+      if (excludeNameLower && candidate.username && candidate.username.toLowerCase() === excludeNameLower) continue;
       const sz = this._updateFfaSafeZoneTracking(candidate.entity, arenaMode, now);
       if (sz.inSafeZone || sz.ignored) continue;
       return candidate;

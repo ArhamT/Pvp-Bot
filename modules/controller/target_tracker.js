@@ -67,6 +67,81 @@ const targetTrackerMethods = {
     return true;
   },
 
+  /**
+   * Immediately switches to another live opponent (or returns to IDLE if none are outside safezone)
+   * when our active target is killed in FFA. Never triggers in Duels or Lobby.
+   */
+  _handleFfaTargetKilled(killedEntityOrId, reason = 'target killed') {
+    if (!this.bot || !this.bot.entity) return false;
+    if (this.state === 'IDLE' || this.state === 'LOOTING') return false;
+    if (this.pendingDuelReady || this.inDuelArena || this._hasLobbyMenuItems()) return false;
+    if (this._detectArenaMode() !== 'FFA') return false;
+    if (this.activeTargetEntityId === null && !this.activeTargetName) return false;
+
+    // Match against our current active target by entity ID or username
+    let matchesActive = false;
+    if (typeof killedEntityOrId === 'number') {
+      matchesActive = this.activeTargetEntityId !== null && killedEntityOrId === this.activeTargetEntityId;
+    } else if (typeof killedEntityOrId === 'string') {
+      matchesActive = Boolean(this.activeTargetName && killedEntityOrId.toLowerCase() === this.activeTargetName.toLowerCase());
+    } else if (killedEntityOrId && typeof killedEntityOrId === 'object') {
+      if (this.activeTargetEntityId !== null && killedEntityOrId.id === this.activeTargetEntityId) {
+        matchesActive = true;
+      } else if (this.activeTargetName && killedEntityOrId.username && killedEntityOrId.username.toLowerCase() === this.activeTargetName.toLowerCase()) {
+        matchesActive = true;
+      }
+    }
+    if (!matchesActive) return false;
+
+    const now = Date.now();
+    const killedKey = `${this.activeTargetEntityId || ''}:${(this.activeTargetName || '').toLowerCase()}`;
+    if (this._lastKilledSwitchKey === killedKey && (now - (this._lastKilledSwitchAt || 0)) < 1000) {
+      return true;
+    }
+    this._lastKilledSwitchKey = killedKey;
+    this._lastKilledSwitchAt = now;
+
+    const killedId = this.activeTargetEntityId;
+    const killedName = this.activeTargetName;
+    const engageRange = (this.config && this.config.combat && this.config.combat.engageRange) || 96.0;
+
+    // Pick the nearest DIFFERENT live player outside the FFA safezone
+    const nextTarget = this._pickEngageableTarget('FFA', engageRange, {
+      excludeEntityId: killedId,
+      excludeName: killedName,
+      forceRefresh: true
+    });
+
+    if (nextTarget && nextTarget.entity) {
+      this._engageTarget(nextTarget.entity, `FFA kill (${killedName || 'target'} ${reason}) — switching target`);
+      return true;
+    }
+
+    this._clearTargetState();
+    this.transitionState('IDLE', `FFA kill (${killedName || 'target'} ${reason}) — waiting for next opponent`);
+    return true;
+  },
+
+  /**
+   * Detects FFA kill/death chat messages for our active target (handles instant-respawn servers
+   * that teleport killed players back to spawn without emitting entity_status=3).
+   */
+  _handleFfaKillChatMessage(text) {
+    if (!text || !this.activeTargetName || !this.bot) return false;
+    if (this.state === 'IDLE' || this.state === 'LOOTING') return false;
+    if (this.pendingDuelReady || this.inDuelArena || this._hasLobbyMenuItems()) return false;
+    if (this._detectArenaMode() !== 'FFA') return false;
+
+    const targetEsc = this.activeTargetName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const targetRe = new RegExp(`\\b${targetEsc}\\b`, 'i');
+    if (!targetRe.test(text)) return false;
+
+    const killVerbRe = /\b(was\s+(?:slain|killed|shot|blown\s+up|eliminated|doomed|pricked|burnt|burned|impaled|squashed)|killed|slain|eliminated|died|fell\s+to\s+their\s+death|hit\s+the\s+ground\s+too\s+hard|tried\s+to\s+swim\s+in\s+lava)\b/i;
+    if (!killVerbRe.test(text)) return false;
+
+    return this._handleFfaTargetKilled(this.activeTargetName, 'kill chat');
+  },
+
   _tryAutoRetaliate(reason = 'damage') {
     if (this.config.bot.autoRetaliate === false) return false;
     if (!this.bot || !this.bot.entity || this.state !== 'IDLE') return false;

@@ -391,7 +391,8 @@
   "redWoolZone": {
     "enabled": true,
     "blockNames": ["red_wool"],
-    "ringScanRadius": 14,
+    "ringScanRadius": 18,
+    "safeZoneIgnoreMs": 10000,
     "exitBufferBlocks": 2.5,
     "maxExitTicks": 120
   }

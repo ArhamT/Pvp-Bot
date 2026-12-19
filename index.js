@@ -392,7 +392,9 @@ class PvPBotController {
           }
           if (this.config.bot.autoStartDuel !== false && hasCombatKit && nearbyCount <= 3) {
             this.autoStartDuelUntil = Date.now() + 15000;
-            this.inDuelArena = true;
+            if (this.pendingDuelReady) {
+              this.inDuelArena = true;
+            }
           }
         }
 
@@ -414,6 +416,25 @@ class PvPBotController {
       }
     });
 
+    bot.on('entityDead', (entity) => {
+      if (!entity) return;
+      this._handleFfaTargetKilled(entity, 'entityDead');
+    });
+
+    bot.on('entityStatus', (entity, status) => {
+      if (entity && status === 3) {
+        this._handleFfaTargetKilled(entity, 'entityStatus=3');
+      }
+    });
+
+    if (bot._client && typeof bot._client.on === 'function') {
+      bot._client.on('entity_status', (packet) => {
+        if (packet && packet.entityStatus === 3 && packet.entityId !== undefined) {
+          this._handleFfaTargetKilled(packet.entityId, 'entity_status=3');
+        }
+      });
+    }
+
     bot.on('health', () => {
       if (!this.bot || typeof this.bot.health !== 'number') return;
       const tookDamage = this.bot.health < this.lastKnownHealth;
@@ -434,6 +455,7 @@ class PvPBotController {
       this._handleDuelsRejoinTrigger(text);
       this._handleDuelRequestTrigger(text);
       this._handleDuelChatTriggers(text);
+      this._handleFfaKillChatMessage(text);
 
       // Ignore noisy combat/replay/scoreboard/HUD messages in console [CHAT] output
       const isCombatOrNoise =
@@ -851,6 +873,24 @@ class PvPBotController {
 
       const arenaMode = this._detectArenaMode();
       const inSpawnLobby = this._hasLobbyMenuItems();
+      const recentlyDamagedTarget = Boolean(
+        this.combat &&
+        this.combat.targetLastHurtTime &&
+        (now - this.combat.targetLastHurtTime) < 2500
+      );
+
+      // In FFA, if our target vanished right after we hit them, prefer switching to a DIFFERENT live opponent!
+      if (arenaMode === 'FFA' && recentlyDamagedTarget && !inSpawnLobby) {
+        const nextFfa = this._pickEngageableTarget('FFA', engageRange, {
+          excludeEntityId: this.activeTargetEntityId,
+          excludeName: this.activeTargetName,
+          forceRefresh: true
+        });
+        if (nextFfa) {
+          this._engageTarget(nextFfa.entity, 'FFA target defeated — switching to next opponent');
+          return;
+        }
+      }
 
       if (this.activeTargetName) {
         const reacquired = this._findPlayerEntity(this.activeTargetName);
@@ -870,7 +910,9 @@ class PvPBotController {
       );
 
       if ((lootDroppedAtTarget || diedRightHere) && !inSpawnLobby) {
-        const nextTarget = this._pickEngageableTarget(arenaMode, engageRange);
+        const nextTarget = this._pickEngageableTarget(arenaMode, engageRange, arenaMode === 'FFA'
+          ? { excludeEntityId: this.activeTargetEntityId, excludeName: this.activeTargetName }
+          : {});
         if (nextTarget) {
           this._engageTarget(nextTarget.entity, 'target defeated — engaging next nearest opponent');
           return;
@@ -931,7 +973,7 @@ class PvPBotController {
 
     const arenaMode = this._detectArenaMode();
     const targetSz = this._updateFfaSafeZoneTracking(target, arenaMode);
-    if (targetSz.inSafeZone) {
+    if (targetSz.inSafeZone || targetSz.ignored) {
       const alt = this._pickEngageableTarget('FFA', engageRange);
       if (alt && alt.entity.id !== target.id) {
         this._engageTarget(alt.entity, 'target entered red_wool safe zone, switching');
@@ -953,6 +995,39 @@ class PvPBotController {
         this.aimer.stepTowardsEntity(target, { speedMultiplier: 1.2, force: false });
       }
       return;
+    }
+
+    // Fallback WorldGuard / PvP-deny safezone detection in FFA:
+    // If we keep swinging at close range (<= 4.5b) for >= 10s with ZERO registered hits, treat them as safezoned!
+    if (arenaMode === 'FFA' && !this.pendingDuelReady && this.combat) {
+      const nowMs = Date.now();
+      const dNow = this.bot.entity.position.distanceTo(target.position);
+      const lastSwing = this.combat.lastSwingTime || 0;
+      const lastHurt = this.combat.targetLastHurtTime || 0;
+      if (dNow <= 4.5 && lastSwing > lastHurt && (nowMs - lastSwing) <= 1500) {
+        if (!this._noDamageSince || this._noDamageTargetId !== target.id) {
+          this._noDamageSince = nowMs;
+          this._noDamageTargetId = target.id;
+        }
+        const ignoreMs = (this.config && this.config.redWoolZone && typeof this.config.redWoolZone.safeZoneIgnoreMs === 'number')
+          ? this.config.redWoolZone.safeZoneIgnoreMs
+          : 10000;
+        if ((nowMs - this._noDamageSince) >= ignoreMs) {
+          this._markFfaSafeZoneIgnored(target, target.position.clone());
+          this._noDamageSince = 0;
+          const alt = this._pickEngageableTarget('FFA', engageRange);
+          if (alt && alt.entity.id !== target.id) {
+            this._engageTarget(alt.entity, 'target invulnerable in safezone for 10s — switching');
+            return;
+          }
+          this.log(`Ignoring ${target.username || 'opponent'} (in FFA safezone / PvP-off for >= 10s) until they leave or another player is out.`);
+          this._clearTargetState();
+          this.transitionState(STATES.IDLE, 'target in FFA safezone for 10s — ignoring');
+          return;
+        }
+      } else if (lastHurt >= lastSwing && lastHurt > 0) {
+        this._noDamageSince = 0;
+      }
     }
 
     this.targetLastSeenPos = target.position.clone();
